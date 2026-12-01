@@ -28,7 +28,11 @@ struct Range
     uint32_t offset, size;
 };
 constexpr Range kRanges[] = {
-    {0x0010, 0x2440 - 0x0010}, // room programs, progress flags, rooms visited, SAVEFLAG flags
+    {0x0010, 0x23AC - 0x0010}, // room programs, progress flags, rooms visited, menu flags
+    // (Not +0x23AC-0x23E0, the treasure chests opened (a bit each, 411 the
+    // highest): chests are each player's own. With the host's, a chest the
+    // host had opened was open and empty for everyone.)
+    {0x23E0, 0x2440 - 0x23E0}, // SAVEFLAG flags
     {0x3534, 0x3580 - 0x3534}, // each world's party
 };
 constexpr uint32_t blockSize()
@@ -42,6 +46,15 @@ constexpr uint32_t kBlock = blockSize();
 
 constexpr size_t kChunkData = 900; // run bytes per StoryChunk (packets stay under 1200)
 constexpr uint8_t kChunkFull = 1, kChunkLast = 2;
+
+// A client's save goes on with the shared story: saving while connected
+// saves the story being played (the host's, which our rewards belong to:
+// grants.h), and it stays ours when the session ends. KH2_OWN_STORY=1: as it
+// was before (our own story put aside, saved, and back afterwards).
+const bool g_keepOwn = [] {
+    const char *e = std::getenv("KH2_OWN_STORY");
+    return e && *e == '1';
+}();
 
 PS2Runtime::RecompiledFunction g_memcpy = nullptr;
 PS2Runtime::RecompiledFunction g_readBuff = nullptr; // diagnostics: KH2_EVENT_LOG=1
@@ -169,7 +182,12 @@ void memcpyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             kh2partner::forgetTrims();
             lock.lock();
         }
-        if (saving && !g_active && !g_saveOverrides.empty())
+        if (saving && g_active && !g_keepOwn)
+        {
+            std::printf("[story] saving: the shared story goes in your save\n");
+            std::fflush(stdout);
+        }
+        if (saving && (!g_active || !g_keepOwn) && !g_saveOverrides.empty())
         {
             const auto overrides = g_saveOverrides;
             lock.unlock();
@@ -186,7 +204,7 @@ void memcpyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             std::fflush(stdout);
             return;
         }
-        if (g_active && (saving || loading))
+        if (g_active && (loading || (saving && g_keepOwn)))
         {
             std::memmove(at(rdram, dst), at(rdram, src), n);
             if (saving)
@@ -441,10 +459,15 @@ bool end(uint8_t *rdram, Place &back)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     const bool was = g_active;
-    if (g_active)
+    if (g_active && g_keepOwn)
     {
         writeBlock(rdram + kSave, g_own);
         std::printf("[story] back to your own story\n");
+        std::fflush(stdout);
+    }
+    else if (g_active)
+    {
+        std::printf("[story] the session is over: the shared story stays yours\n");
         std::fflush(stdout);
     }
     g_active = false;
@@ -453,6 +476,6 @@ bool end(uint8_t *rdram, Place &back)
     g_lastDiff.clear();
     g_sent.clear();
     back = g_return;
-    return was;
+    return was && g_keepOwn;
 }
 } // namespace kh2story

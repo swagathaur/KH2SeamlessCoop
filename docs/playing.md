@@ -303,30 +303,35 @@ place without a network.
 
 **Shared story** (on by default; Co-op → **Shared story**, `--no-shared-story`).
 Any save can join any other: while connected, a client plays in the *host's*
-story. The host runs the game; the client's own story is put aside when they
-join and comes back when they leave, so their save never moves on in the
-host's story:
+story, and it becomes theirs: players in step stay in step. The host runs
+the game:
 
 - The story is the host's: each room's events and battles, the story flags,
   the rooms seen and each world's party. The client keeps their own level,
-  HP, items, equipment, abilities, munny and drive forms (and what they earn
-  while connected).
+  HP, items, equipment, abilities, munny, drive forms and opened chests.
+- What the story gives is given to everyone there when it happens: an
+  event's items (Valor Form from the three fairies), bonus levels (a form,
+  more drive gauge or HP after a boss or mission) and the story flags'
+  unlocks. The host's game says what it granted and each client's game makes
+  the same call, so it comes with its usual window, once. Nothing is caught
+  up on: a reward from before a player joined is not handed out later.
+  Chests are each player's own to open.
 - When the host moves to another room, the clients follow (once they are
   free to move); in between, a client may wander off on their own. The
   host's cutscenes and battles bring them back: the host's enemies are there
   for them too.
 - Cutscenes are the host's. A cutscene that starts as a room's event begins
   for the client as well (the room loads again with it), and ends for them
-  when it ends for the host, watched through or skipped. A cutscene a script
-  starts in the middle of an event (talking to someone, say) is not shown to
-  the client yet: they get a note, and pick up with whatever follows it.
+  when it ends for the host, watched through or skipped. A scene the host sets off
+  inside a room (talking to someone, examining something) starts for the
+  clients in that room too.
 - Only the host skips. A client holding the skip button asks the host instead
   (the host sees "... asks to skip the cutscene"); the pause menu's Skip is out
   of a client's reach during cutscenes.
-- Saving while connected saves the client's own story and their place in it
-  (where they were when they joined), with everything they gained meanwhile.
-- When the session ends, the client's story comes back and the map jump takes
-  them back to where they were when they joined.
+- Saving while connected saves the shared story and where the client is in
+  it, and it stays theirs when the session ends. (`KH2_OWN_STORY=1` is the
+  earlier way: the client's own story is put aside, saved instead, and comes
+  back with their old place when the session ends.)
 
 Two instances on one PC work too (`--join=127.0.0.1`).
 

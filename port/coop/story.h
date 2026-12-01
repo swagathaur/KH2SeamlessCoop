@@ -6,16 +6,17 @@
 // (+0x22F8), YS::SAVEFLAG's flags (+0x2400) and the party for each world
 // (+0x3534). A client's own copy of those is put aside when the host's first
 // arrives, and the host's is used instead, kept up to date as the host plays
-// on; when the session ends the client's own comes back (and coop.cpp takes
-// the player back to where they were). Everything else stays the client's:
-// level, HP, items, equipment, abilities, munny, drive forms.
+// on. Everything else stays the client's: level, HP, items, equipment,
+// abilities, munny, drive forms, the chests opened (what the story gives is
+// made in each game: grants.h).
 //
-// Saving while connected keeps the client's story: the save menu copies the
-// running data into the memory card image with memcpy(image, 0x0032BB30,
-// 0x10FC0) (FUN_00240A70; the checksum is computed afterwards), and while the
-// host's story is in use that copy puts the client's own story and location
-// into the image. Loading a game while connected (the same memcpy the other
-// way) takes the loaded story as the client's own and goes back to the host's.
+// The shared story is the client's from then on: saving while connected
+// saves it (the save menu's memcpy(image, 0x0032BB30, 0x10FC0), FUN_00240A70,
+// with the session-only party places put right), and it stays when the
+// session ends, so players in step stay in step. Loading a game while
+// connected (the same memcpy the other way) goes back to the host's story.
+// KH2_OWN_STORY=1 is the first way: the client's own story is put aside,
+// saved instead, and comes back (with its place) when the session ends.
 #pragma once
 
 #include <cstdint>

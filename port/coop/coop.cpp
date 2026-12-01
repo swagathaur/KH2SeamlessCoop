@@ -16,6 +16,7 @@
 #include "scaling.h"
 #include "game_state.h"
 #include "hits.h"
+#include "grants.h"
 #include "mission.h"
 #include "spells.h"
 #include "gummi.h"
@@ -269,6 +270,7 @@ void endStory(uint8_t *ram)
         if (back.world != 0)
             warpLocked(back.world, back.room, back.door);
     }
+    kh2grants::setRole(0);
     kh2skip::setLocalSkip(true);
     kh2input::setBlockedButtons(0);
     g_haveHostScene = false;
@@ -724,6 +726,19 @@ void makeSession()
             std::memcpy(&mid, data.data(), 4);
             std::memcpy(&marg, data.data() + 4, 4);
             kh2mission::onHostCompleted(const_cast<uint8_t *>(g_rdram), mid, marg);
+            return;
+        }
+        if (type == static_cast<uint16_t>(kh2net::GameEventType::Grant) && !g_session->isHost() && g_rdram &&
+            data.size() == 13)
+        {
+            kh2grants::Grant g;
+            g.kind = data[0];
+            std::memcpy(&g.id, data.data() + 1, 4);
+            std::memcpy(&g.arg, data.data() + 5, 4);
+            g.world = data[9];
+            g.room = data[10];
+            std::memcpy(&g.event, data.data() + 11, 2);
+            kh2grants::onHostGrant(const_cast<uint8_t *>(g_rdram), g);
             return;
         }
         if (type == static_cast<uint16_t>(kh2net::GameEventType::MissionFailed) && !g_session->isHost() && g_rdram &&
@@ -1304,6 +1319,22 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
             g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::SpellCast),
                                  kh2spells::encode(c, st.now.world, st.now.room));
     }
+    // What the story gives (grants.h): the host's game says, ours makes the same call.
+    kh2grants::setRole(g_session->isHost() ? (g_opt.sharedStory ? 1 : 0) : kh2story::active() ? 2 : 0);
+    if (!g_session->isHost())
+        kh2grants::clientTick(ram);
+    if (g_session->isHost())
+        for (const kh2grants::Grant &g : kh2grants::takeGranted())
+        {
+            std::vector<uint8_t> d(13);
+            d[0] = g.kind;
+            std::memcpy(d.data() + 1, &g.id, 4);
+            std::memcpy(d.data() + 5, &g.arg, 4);
+            d[9] = g.world;
+            d[10] = g.room;
+            std::memcpy(d.data() + 11, &g.event, 2);
+            g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::Grant), d);
+        }
     // Missions (mission.h): the host's leads.
     kh2mission::setFollowing(!g_session->isHost() && kh2story::active());
     if (g_session->isHost())

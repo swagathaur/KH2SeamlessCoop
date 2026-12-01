@@ -308,6 +308,7 @@ target_sources(kh2recomp PRIVATE
     port/coop/partners.cpp
     port/coop/hits.cpp
     port/coop/scaling.cpp
+    port/coop/grants.cpp
     port/coop/mission.cpp
     port/coop/spells.cpp
     port/coop/unlock.cpp

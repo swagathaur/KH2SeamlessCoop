@@ -61,6 +61,7 @@
 #include "hits.h"
 #include "story.h"
 #include "scaling.h"
+#include "grants.h"
 #include "mission.h"
 #include "spells.h"
 #include "gummi.h"
@@ -1190,6 +1191,15 @@ void controlTick(Harness &h, uint64_t frame, uint64_t scriptFrame)
                 if (unsigned x; ls >> x)
                     *v = x;
             kh2coop::requestWarp(uint8_t(w), uint8_t(r), 0, uint16_t(b), uint16_t(e), uint16_t(m));
+            say(line);
+        }
+        else if (cmd == "signal")
+        {
+            // signal N: the game's signal N sent (FUN_001991A8(N, 0)): what a
+            // room's event programs wait for (testing)
+            unsigned n = 0;
+            ls >> n;
+            kh2guest::postCall(kh2guest::Call{0x001991A8u, {n, 0u}, {}});
             say(line);
         }
         else if (cmd == "kill")
@@ -2383,6 +2393,7 @@ int main(int argc, char **argv)
     kh2hits::install(runtime);
     kh2scale::install(runtime);
     kh2mission::install(runtime);
+    kh2grants::install(runtime);
     kh2spells::install(runtime);
     kh2gummi::install(runtime);
     kh2roomsync::install(runtime);

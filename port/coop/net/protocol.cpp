@@ -54,6 +54,9 @@ void writeEnemyStates(ByteWriter &w, const EnemyStates &s)
         w.i32(e.maxHp);
         w.i32(e.minHp);
         w.u16(e.rules);
+        for (uint8_t v : e.scale)
+            w.u8(v);
+        w.u16(e.state);
     }
 }
 
@@ -79,6 +82,9 @@ bool readEnemyStates(ByteReader &r, EnemyStates &s)
         e.maxHp = r.i32();
         e.minHp = r.i32();
         e.rules = r.u16();
+        for (uint8_t &v : e.scale)
+            v = r.u8();
+        e.state = r.u16();
     }
     return r.ok();
 }

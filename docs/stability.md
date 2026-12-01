@@ -48,6 +48,13 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   host's later waves missing on the client). Copies are made from the
   room's own record of that serial now; a serial that leaves the host's
   list and comes back is taken as a new enemy.
+- Shadows stayed flat and could not be hit on clients. What a Shadow's own
+  script does as it sinks into the floor and rises (its scale, the object's
+  +0x30, and state bits in +0x108) never reached a client's copy, whose
+  script does not run; a wait after spawning only let the first rise
+  finish, and not when it took longer (a mission's opening). The host now
+  sends each enemy's scale and state bits with its motion and the copies
+  take them; the wait is gone.
 
 ## Not covered
 

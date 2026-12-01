@@ -31,6 +31,12 @@ constexpr uint32_t kRecordSerial = 0x1E;
 constexpr uint32_t kVtableAddHp = 0x78;   // (obj, amount, sheet index, flag)
 constexpr uint32_t kObjFlags = 0x10C;      // 0x200000: may not act (its AI does nothing)
 constexpr uint32_t kNoAct = 0x200000u;
+// What an enemy's script makes of it besides its motion: its scale (three
+// floats; a Shadow goes to 0.1 high as it sinks into the floor and back as
+// it rises) and state bits (the low half of this word: 0x0A on a Shadow from
+// when it starts to sink until it is up again, when it cannot be hit). A
+// client's copy runs no script, so it has the host's (EnemyState).
+constexpr uint32_t kObjScale = 0x30, kObjState = 0x108;
 constexpr uint32_t kMotionChange = 0x0017F540; // YS::MOTION::change(MOTION*, id, blend, start)
 
 // Clients' copies of the host's enemies are puppets: their own AI is off and
@@ -522,6 +528,12 @@ kh2net::EnemyStates snapshot(const uint8_t *rdram, uint8_t world, uint8_t room, 
         es.maxHp = e.maxHp;
         es.minHp = e.minHp;
         es.rules = e.rules;
+        for (int i = 0; i < 3; ++i)
+        {
+            const float v = rd<float>(rdram, e.object + kObjScale + i * 4) * 64.0f + 0.5f;
+            es.scale[i] = v >= 255.0f || !(v >= 0.0f) ? 255 : uint8_t(v);
+        }
+        es.state = uint16_t(rd<uint32_t>(rdram, e.object + kObjState));
         s.enemies.push_back(es);
     }
     if (s.enemies.size() != g_lastSentCount)
@@ -976,10 +988,14 @@ std::vector<Damage> clientTick(uint8_t *rdram, uint8_t world, uint8_t room, doub
             overrides.push_back(o);
             // A new copy first plays its own way in (a Shadow rising out of the
             // floor is its own routine: frozen at once, it stayed flat).
+            // (No longer: what that routine does to it, its scale and state,
+            // comes from the host with its motion, below. Waiting out the
+            // routine left copies flat whenever it took longer than the
+            // wait, as in a mission's opening.)
             static const double spawnGrace = [] {
                 const char *e = std::getenv("KH2_ENEMY_SPAWN_GRACE");
-                const double v = e ? std::atof(e) : 2.0;
-                return v >= 0.0 && v < 30.0 ? v : 2.0;
+                const double v = e ? std::atof(e) : 0.0;
+                return v >= 0.0 && v < 30.0 ? v : 0.0;
             }();
             if (puppetEnemies() && f.firstSeen >= 0 && now - f.firstSeen < spawnGrace)
                 continue; // (the override above is already in the list)
@@ -996,6 +1012,20 @@ std::vector<Damage> clientTick(uint8_t *rdram, uint8_t world, uint8_t room, doub
                 {
                     const uint32_t v = flags | kNoAct;
                     std::memcpy(rdram + ((e.object + kObjFlags) & 0x01FFFFFFu), &v, 4);
+                }
+                // What the host's script has made of it (kObjScale, kObjState).
+                for (int i = 0; i < 3; ++i)
+                    if (h->scale[i] != 255)
+                    {
+                        const float want = h->scale[i] / 64.0f;
+                        const float have = rd<float>(rdram, e.object + kObjScale + i * 4);
+                        if (std::fabs(have - want) > 0.009f) // (a 64th is the wire's step)
+                            wr<float>(rdram, e.object + kObjScale + i * 4, want);
+                    }
+                {
+                    const uint32_t state = rd<uint32_t>(rdram, e.object + kObjState);
+                    if (uint16_t(state) != h->state)
+                        wr<uint32_t>(rdram, e.object + kObjState, (state & 0xFFFF0000u) | h->state);
                 }
                 ++f.sinceMotion;
                 if (now < f.holdUntil)

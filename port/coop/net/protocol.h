@@ -129,6 +129,13 @@ struct EnemyState
     // only to a finisher, 0x800 only to a finisher or the party; enemies.h),
     // which a boss's script sets: the clients' copies take them.
     uint16_t rules = 0;
+    // What its own script has made of it, which its motion alone does not
+    // show (a Shadow in the floor is flat and cannot be hit): its scale
+    // (the object's +0x30, in 64ths; 255: more than fits, left alone) and
+    // its state bits (the low half of +0x108). The clients' copies run no
+    // script: they take both.
+    uint8_t scale[3] = {64, 64, 64};
+    uint16_t state = 0;
 };
 struct EnemyStates
 {

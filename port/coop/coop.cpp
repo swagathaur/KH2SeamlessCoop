@@ -264,10 +264,17 @@ void endStory(uint8_t *ram)
     // story's party bytes went into our own save when the session ended.)
     if (kh2story::active())
         kh2partner::keepParty(ram, 0, -1);
+    // (Where we are, when this world's story moved on in our own story this
+    // session: the room loads again, with our own story's events. Else back
+    // to where we were before.)
+    const kh2state::State here = kh2state::read(ram);
+    const bool stay = kh2story::movedOnTogether(here.now.world);
     if (kh2story::end(ram, back))
     {
-        addLog("back in your own story");
-        if (back.world != 0)
+        addLog(stay ? "your own story, with what you did together" : "back in your own story");
+        if (stay)
+            warpLocked(here.now.world, here.now.room, here.now.door);
+        else if (back.world != 0)
             warpLocked(back.world, back.room, back.door);
     }
     kh2grants::setRole(0);

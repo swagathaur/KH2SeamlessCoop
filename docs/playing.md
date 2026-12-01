@@ -303,8 +303,8 @@ place without a network.
 
 **Shared story** (on by default; Co-op → **Shared story**, `--no-shared-story`).
 Any save can join any other: while connected, a client plays in the *host's*
-story, and it becomes theirs: players in step stay in step. The host runs
-the game:
+story. The host runs the game; the client's own story is put aside, and
+what is done together is added to it (never the host's story as a whole):
 
 - The story is the host's: each room's events and battles, the story flags,
   the rooms seen and each world's party. The client keeps their own level,
@@ -328,10 +328,14 @@ the game:
 - Only the host skips. A client holding the skip button asks the host instead
   (the host sees "... asks to skip the cutscene"); the pause menu's Skip is out
   of a client's reach during cutscenes.
-- Saving while connected saves the shared story and where the client is in
-  it, and it stays theirs when the session ends. (`KH2_OWN_STORY=1` is the
-  earlier way: the client's own story is put aside, saved instead, and comes
-  back with their old place when the session ends.)
+- A client's save is their own story plus what was done together: each
+  story flag the host's game sets while they are connected is set in their
+  own story too (if it is new there), the game's own way. Worlds they did
+  alone stay done, worlds done together are done, anything else is still
+  theirs to do; levels, items and the rest were never the host's.
+- Saving while connected saves that, at the place they were before joining,
+  or where they are now if that world's story moved on for them this
+  session. When the session ends their own story comes back the same way.
 
 Two instances on one PC work too (`--join=127.0.0.1`).
 

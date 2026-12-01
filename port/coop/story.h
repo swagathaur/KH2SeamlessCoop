@@ -10,13 +10,17 @@
 // abilities, munny, drive forms, the chests opened (what the story gives is
 // made in each game: grants.h).
 //
-// The shared story is the client's from then on: saving while connected
-// saves it (the save menu's memcpy(image, 0x0032BB30, 0x10FC0), FUN_00240A70,
-// with the session-only party places put right), and it stays when the
-// session ends, so players in step stay in step. Loading a game while
-// connected (the same memcpy the other way) goes back to the host's story.
-// KH2_OWN_STORY=1 is the first way: the client's own story is put aside,
-// saved instead, and comes back (with its place) when the session ends.
+// A client's save is its own story plus what was done together: the flags
+// the host's game sets while the client is connected are set in the client's
+// own (put aside) story too, each the game's own way (onHostFlag), and never
+// one the client had already. A save made while connected holds that (the
+// save menu's memcpy(image, 0x0032BB30, 0x10FC0), FUN_00240A70), and it
+// comes back when the session ends: levels and worlds done alone stay,
+// worlds done together are done, the rest is still to do. The place saved
+// (and gone back to) is where the client was before joining, unless the
+// story of the world they are in moved on in their own this session.
+// Loading a game while connected (the same memcpy the other way) takes the
+// loaded story as the client's own and goes back to the host's.
 #pragma once
 
 #include <cstdint>
@@ -59,6 +63,11 @@ bool end(uint8_t *rdram, Place &back);
 void setSaveOverrides(const std::vector<std::pair<uint32_t, uint8_t>> &bytes);
 // Testing: run the save menu's image step and say whose story it holds.
 void testSave();
+// Client: the host's game set this progress flag (grants.h): into our own
+// story too, if it is new there.
+void onHostFlag(uint32_t flag);
+// Client: this world's story moved on in our own story this session.
+bool movedOnTogether(uint8_t world);
 // Where the player was when the host's story was first used.
 void setReturnPlace(const Place &p);
 } // namespace kh2story

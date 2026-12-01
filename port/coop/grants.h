@@ -58,6 +58,9 @@ void setRole(int role);
 std::vector<Grant> takeGranted();
 // Client: the host's game granted this.
 void onHostGrant(uint8_t *rdram, const Grant &g);
+// Calls made while quiet are nobody's news (story.h setting a flag in a
+// client's own story).
+void setQuiet(bool on);
 // Client, every tick: a signal of the host's still to set off here.
 void clientTick(uint8_t *rdram);
 } // namespace kh2grants

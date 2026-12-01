@@ -11,6 +11,7 @@
 #include "game_state.h"
 #include "guest_call.h"
 #include "hle_call.h"
+#include "story.h"
 #include "ps2_runtime.h"
 
 namespace kh2grants
@@ -31,6 +32,7 @@ PS2Runtime::RecompiledFunction g_setFlag = nullptr, g_trapSetFlag = nullptr, g_b
                                g_trapBonusUp = nullptr, g_getEvent = nullptr;
 std::atomic<int> g_role{0};
 std::atomic<bool> g_signalling{false}; // (the host's signal being set off here)
+std::atomic<bool> g_quiet{false};
 std::atomic<bool> g_applying{false}; // (a host's grant being made here: the hooks let it through)
 std::mutex g_mutex;
 std::vector<Grant> g_out;                        // host: to send
@@ -102,7 +104,7 @@ bool note(const uint8_t *rdram, uint8_t kind, uint32_t id)
         std::printf("[grants] our game: %s %u (role %d%s)\n", name(kind), id, role, g_applying.load() ? ", the host's" : "");
         std::fflush(stdout);
     }
-    if (role == 0 || g_applying.load())
+    if (role == 0 || g_applying.load() || g_quiet.load())
         return true;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (role == 1)
@@ -266,6 +268,8 @@ bool install(PS2Runtime &runtime)
     return ok;
 }
 
+void setQuiet(bool on) { g_quiet = on; }
+
 void setRole(int role)
 {
     if (g_role.exchange(role) == role)
@@ -292,6 +296,8 @@ void onHostGrant(uint8_t *rdram, const Grant &grant)
     const uint32_t id = grant.id;
     if (g_role.load() != 2 || kind < Flag || kind > Signal)
         return;
+    if (kind == Flag)
+        kh2story::onHostFlag(id); // (our own story gets it too: before the running one's call below)
     if (kind == Signal)
     {
         std::lock_guard<std::mutex> lock(g_mutex);

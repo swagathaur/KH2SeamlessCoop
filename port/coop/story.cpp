@@ -7,7 +7,9 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <set>
 
+#include "grants.h"
 #include "guest_call.h"
 #include "partners.h"
 #include "hle_call.h"
@@ -47,14 +49,18 @@ constexpr uint32_t kBlock = blockSize();
 constexpr size_t kChunkData = 900; // run bytes per StoryChunk (packets stay under 1200)
 constexpr uint8_t kChunkFull = 1, kChunkLast = 2;
 
-// A client's save goes on with the shared story: saving while connected
-// saves the story being played (the host's, which our rewards belong to:
-// grants.h), and it stays ours when the session ends. KH2_OWN_STORY=1: as it
-// was before (our own story put aside, saved, and back afterwards).
+// A client's save is its own story plus what was done together: its own is
+// put aside (g_own), every flag the host's game sets while we are connected
+// is set in it too, the game's way (onHostFlag), and that is what a save
+// made while connected holds and what comes back when the session ends.
+// Nothing of the host's story is copied into it. KH2_ADOPT_STORY=1 (testing)
+// instead keeps the host's whole story as ours.
 const bool g_keepOwn = [] {
-    const char *e = std::getenv("KH2_OWN_STORY");
-    return e && *e == '1';
+    const char *e = std::getenv("KH2_ADOPT_STORY");
+    return !(e && *e == '1');
 }();
+constexpr uint32_t kSetFlag = 0x00181178u;       // YS::PROGRESS::SetFlag(int)
+constexpr uint32_t kBlockFlags = 0x1C90 - 0x0010; // the progress flags in the block: 32 bytes a world
 
 PS2Runtime::RecompiledFunction g_memcpy = nullptr;
 PS2Runtime::RecompiledFunction g_readBuff = nullptr; // diagnostics: KH2_EVENT_LOG=1
@@ -74,6 +80,10 @@ Place g_return;
 double g_lastSettle = 0;
 std::vector<std::pair<uint32_t, uint8_t>> g_lastDiff; // (block offset, our value) at the last look
 std::vector<std::pair<uint32_t, uint8_t>> g_saveOverrides; // (save offset, byte) for memory card images
+bool g_swapped = false;           // our own story is in the game for a moment (onHostFlag's call)
+std::vector<uint8_t> g_swapLive;  // ... and this is what was there
+std::set<uint8_t> g_togetherWorlds; // worlds whose story moved on in our own this session
+uint32_t g_togetherFlags = 0;
 
 double now()
 {
@@ -210,14 +220,19 @@ void memcpyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             if (saving)
             {
                 // The card gets this player's own story, and their own place.
+                // (Their place: here, when this world's story moved on in
+                // their own this session; else where they were before.)
                 writeBlock(at(rdram, dst), g_own);
-                std::memcpy(at(rdram, dst + kSaveLocation), g_ownLocation, sizeof(g_ownLocation));
+                const bool here = g_togetherWorlds.count(*at(rdram, dst + kSaveLocation)) != 0;
+                if (!here)
+                    std::memcpy(at(rdram, dst + kSaveLocation), g_ownLocation, sizeof(g_ownLocation));
+                std::printf("[story] saving: your own story with %u flag(s) from this session, %s\n", g_togetherFlags,
+                            here ? "here" : "at your place from before");
                 // (Not the session-only party overrides: they are what the
                 // running story (the host's) had in those places, and our
                 // own story was put aside with its own party (coop.cpp puts
                 // the places back before the swap). Written over it, the
                 // host's party went into our save: Sora as a companion.)
-                std::printf("[story] saving: your own story and place go in the save\n");
             }
             else
             {
@@ -225,6 +240,8 @@ void memcpyHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 readBlock(at(rdram, kSave), g_own);
                 std::memcpy(g_ownLocation, at(rdram, kSave + kSaveLocation), sizeof(g_ownLocation));
                 writeBlock(at(rdram, kSave), g_host);
+                g_togetherWorlds.clear();
+                g_togetherFlags = 0;
                 std::printf("[story] a game was loaded: kept as your own story; the host's stays in use\n");
             }
             std::fflush(stdout);
@@ -339,12 +356,16 @@ bool clientTick(uint8_t *rdram, bool settle, bool mayStart)
         std::memcpy(g_ownLocation, save + kSaveLocation, sizeof(g_ownLocation));
         writeBlock(save, g_host);
         g_active = true;
+        g_togetherWorlds.clear();
+        g_togetherFlags = 0;
         g_pending.clear();
         g_lastSettle = now();
         std::printf("[story] playing in the host's story (yours is kept for when you leave)\n");
         std::fflush(stdout);
         return true;
     }
+    if (g_swapped)
+        return false; // (our own story is in the game for one call: the host's news waits)
     for (const auto &[off, len] : g_pending)
         writeSpan(save, g_host, off, len);
     g_pending.clear();
@@ -449,6 +470,57 @@ void setReturnPlace(const Place &p)
     g_return = p;
 }
 
+bool movedOnTogether(uint8_t world)
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_active && g_keepOwn && g_togetherWorlds.count(world) != 0;
+}
+
+void onHostFlag(uint32_t flag)
+{
+    // The flag is set in our own story as the game sets it (its program
+    // changes rooms' events, menus, further flags): our own story goes into
+    // the game for that one call and comes out with the flag; then the same
+    // call on the host's story, back in place, so what the game works out
+    // from the flags is the running story's again.
+    auto step = std::make_shared<int>(0);
+    kh2guest::post([flag, step](const kh2guest::Env &env, uint32_t, bool) -> std::optional<kh2guest::Call> {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        uint8_t *save = env.rdram + kSave;
+        switch ((*step)++)
+        {
+        case 0:
+        {
+            const uint32_t word = kBlockFlags + (flag >> 10) * 32 + ((flag & 0x3FF) >> 5) * 4;
+            if (!g_active || !g_keepOwn || g_swapped || g_own.size() != kBlock || (flag >> 10) >= 0x20 ||
+                word + 4 > kBlock)
+                return std::nullopt;
+            uint32_t bits;
+            std::memcpy(&bits, g_own.data() + word, 4);
+            if ((bits >> (flag & 31)) & 1)
+                return std::nullopt; // (done in our own story before: it stays as we left it)
+            readBlock(save, g_swapLive);
+            writeBlock(save, g_own);
+            g_swapped = true;
+            kh2grants::setQuiet(true);
+            return kh2guest::Call{kSetFlag, {flag}, {}};
+        }
+        case 1:
+            readBlock(save, g_own);
+            writeBlock(save, g_swapLive);
+            g_swapped = false;
+            g_togetherWorlds.insert(uint8_t(flag >> 10));
+            ++g_togetherFlags;
+            std::printf("[story] flag %u (world %u) goes into your own story too\n", flag, flag >> 10);
+            std::fflush(stdout);
+            return kh2guest::Call{kSetFlag, {flag}, {}};
+        default:
+            kh2grants::setQuiet(false);
+            return std::nullopt;
+        }
+    });
+}
+
 bool hostReady()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -467,7 +539,12 @@ bool end(uint8_t *rdram, Place &back)
     }
     else if (g_active)
     {
-        std::printf("[story] the session is over: the shared story stays yours\n");
+        std::printf("[story] the session is over: the host's story stays (KH2_ADOPT_STORY)\n");
+        std::fflush(stdout);
+    }
+    if (g_active && g_keepOwn)
+    {
+        std::printf("[story] your own story has %u flag(s) from this session\n", g_togetherFlags);
         std::fflush(stdout);
     }
     g_active = false;
@@ -476,6 +553,8 @@ bool end(uint8_t *rdram, Place &back)
     g_lastDiff.clear();
     g_sent.clear();
     back = g_return;
+    g_togetherWorlds.clear();
+    g_togetherFlags = 0;
     return was && g_keepOwn;
 }
 } // namespace kh2story

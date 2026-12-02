@@ -138,11 +138,16 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   hook on a function that is only reached by a jump inside recompiled
   code has the same blind spot.
 
-Known: a freeze (picture still, music on) at the start of the Hollow Bastion
-Dusk fight as another player drove, not caught by the three cases above and
-not reproduced here. `[stall]` lines in the log (puppets.cpp watchStall) say
-where the game's main thread is and which objects it waits on when it has
-not gone through its objects for 4 s (a pause menu prints them too).
+- The freeze at the start of the Hollow Bastion Dusk fight as the other
+  player drove (picture still, music on) was pointScript too: with
+  KH2_POINT_SCRIPTS=1 (its old behaviour) it came back in one of two tries
+  (scratch/startdrive.sh), and the [stall] report showed the game's motion
+  list as one object, the avatar, whose next (+0x8B8) was itself: that
+  word had been our player's address (the next one on the list) and was
+  rewritten to the avatar. Two tries without it: no stall.
+  `[stall]` lines (puppets.cpp watchStall) say where the game's main
+  thread is and which objects it waits on when it has not gone through
+  its objects for 4 s (a pause menu prints them too).
 
 ## Not covered
 

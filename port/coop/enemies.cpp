@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -330,6 +331,16 @@ uint32_t nearestPlayer(const uint8_t *rdram, const float at[3], uint32_t ours)
     }
     return best;
 }
+bool traced(const uint8_t *rdram, uint32_t vm, int &count);
+int g_traceSerial = -1; // (KH2_TRAP_LOG)
+void traceHooked(const uint8_t *rdram, R5900Context *ctx, const char *what, uint32_t a, uint32_t b)
+{
+    int count = 0;
+    if (g_traceSerial < 0 || !traced(rdram, getRegU32(ctx, 18), count))
+        return;
+    std::printf("[trap] -------- %3d %s %08X %08X\n", count, what, a, b);
+    std::fflush(stdout);
+}
 // The player an enemy's script was given (0: none on record, or ours).
 uint32_t givenTo(uint32_t owner)
 {
@@ -369,9 +380,15 @@ void trapTargetSearchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime
     const uint32_t ref = entry ? rd<uint32_t>(rdram, v + 4) : 0;
     const uint32_t owner = inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0;
     const uint32_t ra = getRegU32(ctx, 31);
+    const uint32_t kind = entry ? rd<uint32_t>(rdram, v + 8) : 0;
     kh2::callOriginal(g_trapTargetSearch, rdram, ctx, runtime);
     if (entry && ctx->pc == ra)
+    {
+        const uint32_t found = inRam(target) ? rd<uint32_t>(rdram, target) : 0;
         keepTarget(rdram, owner, target);
+        traceHooked(rdram, ctx, "target search: kind, found", kind, found);
+        traceHooked(rdram, ctx, "target search: target now, owner", inRam(target) ? rd<uint32_t>(rdram, target) : 0, owner);
+    }
 }
 void trapOwnTargetHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
@@ -382,13 +399,60 @@ void trapOwnTargetHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     const uint32_t ra = getRegU32(ctx, 31);
     kh2::callOriginal(g_trapOwnTarget, rdram, ctx, runtime);
     if (entry && ctx->pc == ra && inRam(owner))
+    {
+        const uint32_t found = rd<uint32_t>(rdram, owner + kObjOwnTarget);
         keepTarget(rdram, owner, owner + kObjOwnTarget);
+        traceHooked(rdram, ctx, "own target: found, now", found, rd<uint32_t>(rdram, owner + kObjOwnTarget));
+    }
 }
 // Which VM is an enemy's: learned from a trap every script calls with its
 // own handle (v[0] -> {.., object}) all the time, "push an action"
 // (0x00171D28), the VM being in s2 then. New to us, its copies of "the
 // player" are put on the player nearest to it at once (the tick keeps them
 // there, aimAtNearest).
+// "The player", asked for by an enemy's script (trap 0x171068, no arguments):
+// each of an enemy's actions runs as its own script thread (the VM in s2),
+// and the thread asks for the player to measure how far away he is, e.g. a
+// Dusk leaves when he is far and comes back up next to him. On the host the
+// answer is the player nearest to the asking enemy, which is the thread's
+// object (VM +0x38).
+constexpr uint32_t kVmObject = 0x38;
+bool isEnemyObject(const uint8_t *rdram, uint32_t obj)
+{
+    if (!inRam(obj) || (obj & 3) || obj == rd<uint32_t>(rdram, kh2state::addr::PlayerPtr) ||
+        !inRam(rd<uint32_t>(rdram, obj + kObjSpawnRecord)) || rd<uint32_t>(rdram, obj + kObjOwnTarget + 0x14) != obj)
+        return false;
+    std::lock_guard<std::mutex> lock(g_othersMutex);
+    for (uint32_t o : g_otherObjects)
+        if (o == obj)
+            return false;
+    return true;
+}
+void trapGetPlayerHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t v = getRegU32(ctx, 4), vm = getRegU32(ctx, 18);
+    const bool entry = ctx->pc == kTrapGetPlayer && inRam(v) && inRam(vm) && !(vm & 3);
+    kh2::callOriginal(g_trapGetPlayer, rdram, ctx, runtime);
+    if (!entry || !g_anyOthers.load(std::memory_order_relaxed) || ctx->pc != getRegU32(ctx, 31))
+        return;
+    const uint32_t ours = rd<uint32_t>(rdram, kh2state::addr::PlayerPtr);
+    const uint32_t asker = rd<uint32_t>(rdram, vm + kVmObject);
+    if (rd<uint32_t>(rdram, v) != ours || !isEnemyObject(rdram, asker))
+        return;
+    float at[3];
+    std::memcpy(at, rdram + ((asker + kh2state::addr::ObjPos) & 0x01FFFFFFu), 12);
+    const uint32_t want = nearestPlayer(rdram, at, ours);
+    if (want == ours || !inRam(want))
+        return;
+    wr<uint32_t>(rdram, v, want);
+    static int told = 0;
+    if (told++ < 5)
+    {
+        std::printf("[enemies] %08X's script asked for the player: the nearest one, %08X\n", asker, want);
+        std::fflush(stdout);
+    }
+}
+
 constexpr uint32_t kTrapActPush = 0x00171D28u;
 PS2Runtime::RecompiledFunction g_trapActPush = nullptr;
 // The VM's memory: from its block's start (VM +0x10) to its variables' end.
@@ -452,6 +516,16 @@ void trapActPushHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                     std::fflush(stdout);
                 }
             }
+        }
+    }
+    if (ctx->pc == kTrapActPush && inRam(v))
+    {
+        traceHooked(rdram, ctx, "act push", rd<uint32_t>(rdram, v + 4), 0);
+        if (std::getenv("KH2_TRAP_RAW"))
+        {
+            const uint32_t ref = rd<uint32_t>(rdram, v);
+            std::printf("[rawpush] vm %08X owner %08X act %08X\n", vm, inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0,
+                        rd<uint32_t>(rdram, v + 4));
         }
     }
     kh2::callOriginal(g_trapActPush, rdram, ctx, runtime);
@@ -541,7 +615,6 @@ void aimAtNearest(uint8_t *rdram, const std::vector<Local> &enemies)
     }
 }
 
-int g_traceSerial = -1; // (KH2_TRAP_LOG)
 // "Am I off the screen?" (the scripts' trap FUN_001737B8(v): v[0] ->
 // {.., object}, answered into v[0] and v0 by YS::OBJ::is_culling, a test
 // against the camera's view). A Dusk off the screen right after it appears
@@ -561,6 +634,7 @@ void trapIsCullingHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     if (entry && inRam(obj) && g_anyOthers.load(std::memory_order_relaxed) &&
         inRam(rd<uint32_t>(rdram, obj + kObjSpawnRecord)))
     {
+        traceHooked(rdram, ctx, "is_culling answered 0 for", obj, 0);
         wr<uint32_t>(rdram, v, 0);
         setReturnU32(ctx, 0);
         ctx->pc = getRegU32(ctx, 31);
@@ -663,50 +737,56 @@ void trapFadeOutHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 
 // Diagnostics (KH2_TRAP_LOG=<serial>): what the script traps below answer
 // for the enemy of that serial, each time an answer changes.
-constexpr uint32_t kTracedTraps[] = {0x00171068u, 0x00171930u, 0x00172EE8u, 0x00172F00u, 0x00171CE8u, 0x00171D50u, 0x00171DA0u, 0x00171150u, 0x001711B0u, 0x001711E0u, 0x00171210u, 0x00171258u, 0x00171268u, 0x001712B0u, 0x00172F50u, 0x00172440u, 0x00174758u, 0x00173258u, 0x00172158u, 0x001737E8u, 0x00173878u, 0x00171180u, 0x00173918u, 0x001739B8u, 0x00173A20u, 0x00173A40u, 0x00173AD0u, 0x00173AE8u, 0x00173BF8u, 0x00173E10u, 0x00173E38u, 0x00170F58u, 0x00173F08u, 0x00174138u, 0x00174168u, 0x00174518u, 0x00174558u, 0x001746F8u, 0x00171D08u, 0x001745C8u, 0x001745F8u, 0x00171418u, 0x00172488u, 0x001722E8u, 0x001748F8u, 0x00171518u, 0x00174970u, 0x001725A0u, 0x0018F328u, 0x0018FDB0u, 0x0016DD28u, 0x0016DDA8u, 0x0016DE08u, 0x0018F200u, 0x0016D3C8u, 0x0016D2D0u, 0x0016D588u, 0x0016D340u, 0x0016D558u, 0x0016D5D0u, 0x0016D700u, 0x0016D450u, 0x0016E558u, 0x0016DC80u, 0x0016D2A0u};
+constexpr uint32_t kTracedTraps[] = {0x0016D2A0u, 0x0016D2D0u, 0x0016D340u, 0x0016D3C8u, 0x0016D450u, 0x0016D558u, 0x0016D588u, 0x0016D5D0u, 0x0016D700u, 0x0016D728u, 0x0016DC80u, 0x0016DD28u, 0x0016DDA8u, 0x0016DE08u, 0x0016E2F0u, 0x0016E378u, 0x0016E540u, 0x0016E558u, 0x0016E568u, 0x0016E598u, 0x0016E5C8u, 0x00170F58u, 0x00171068u, 0x00171150u, 0x00171180u, 0x001711B0u, 0x001711E0u, 0x00171210u, 0x00171258u, 0x00171268u, 0x001712B0u, 0x00171418u, 0x00171518u, 0x00171930u, 0x00171CE8u, 0x00171D08u, 0x00171D50u, 0x00171DA0u, 0x00171F00u, 0x00172158u, 0x001722E8u, 0x001723D0u, 0x00172440u, 0x00172488u, 0x001725A0u, 0x00172648u, 0x00172688u, 0x00172EE8u, 0x00172F00u, 0x00172F50u, 0x00173258u, 0x001737E8u, 0x00173878u, 0x00173918u, 0x00173980u, 0x001739B8u, 0x00173A20u, 0x00173A40u, 0x00173A60u, 0x00173A98u, 0x00173AD0u, 0x00173AE8u, 0x00173BF8u, 0x00173C18u, 0x00173C38u, 0x00173E10u, 0x00173E38u, 0x00173F08u, 0x00174138u, 0x00174168u, 0x00174518u, 0x00174558u, 0x001745C8u, 0x001745F8u, 0x001746C8u, 0x001746F8u, 0x00174758u, 0x001748F8u, 0x00174970u, 0x00175438u, 0x0018F1C0u, 0x0018F200u, 0x0018F328u, 0x0018F4C0u, 0x0018FC20u, 0x0018FC80u, 0x0018FDB0u};
 constexpr size_t kTracedCount = sizeof(kTracedTraps) / sizeof(kTracedTraps[0]);
 PS2Runtime::RecompiledFunction g_tracedOrig[kTracedCount] = {};
+// (Every call a traced enemy's script makes, in order: the VM in s2 is its
+// script's, known from trapActPushHook's record.)
+uint32_t tracedOwner(uint32_t vm)
+{
+    std::lock_guard<std::mutex> lock(g_scriptsMutex);
+    for (const auto &[obj, sc] : g_scripts)
+        if (sc.vm == vm)
+            return obj;
+    return 0;
+}
+bool traced(const uint8_t *rdram, uint32_t vm, int &count)
+{
+    static std::map<uint32_t, int> counts; // by owner object
+    const uint32_t owner = tracedOwner(vm);
+    if (!inRam(owner))
+        return false;
+    const uint32_t rec = rd<uint32_t>(rdram, owner + kObjSpawnRecord);
+    if (!inRam(rec) || rd<int16_t>(rdram, rec + kRecordSerial) != g_traceSerial)
+        return false;
+    if (counts.size() > 3 && !counts.count(owner))
+        return false; // (the first few of that serial)
+    count = ++counts[owner];
+    return count < 500;
+}
 void traceTrap(size_t n, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    const uint32_t v = getRegU32(ctx, 4);
-    const bool entry = ctx->pc == kTracedTraps[n];
-    uint32_t w0 = 0, w1 = 0, obj = 0;
-    if (entry && inRam(v))
-    {
-        w0 = rd<uint32_t>(rdram, v);
-        w1 = rd<uint32_t>(rdram, v + 4);
-        obj = inRam(w0) ? rd<uint32_t>(rdram, w0 + 4) : 0;
-    }
-    if (entry && inRam(obj) && obj == rd<uint32_t>(rdram, kh2state::addr::PlayerPtr))
-    {
-        // (A trap asked about our player: through which handle, by which VM.)
-        static std::set<uint64_t> seen;
-        const uint32_t vm = getRegU32(ctx, 18);
-        if (seen.size() < 60 && seen.insert(uint64_t(kTracedTraps[n]) << 32 | w0).second)
-        {
-            std::printf("[trap] %08X asked of our player through %08X (vm %08X: %08X %08X %08X %08X %08X %08X)\n",
-                        kTracedTraps[n], w0, vm, inRam(vm) ? rd<uint32_t>(rdram, vm) : 0,
-                        inRam(vm) ? rd<uint32_t>(rdram, vm + 4) : 0, inRam(vm) ? rd<uint32_t>(rdram, vm + 8) : 0,
-                        inRam(vm) ? rd<uint32_t>(rdram, vm + 0xC) : 0, inRam(vm) ? rd<uint32_t>(rdram, vm + 0x10) : 0,
-                        inRam(vm) ? rd<uint32_t>(rdram, vm + 0x14) : 0);
-            std::fflush(stdout);
-        }
-    }
+    const uint32_t v = getRegU32(ctx, 4), vm = getRegU32(ctx, 18);
+    const bool entry = ctx->pc == kTracedTraps[n] && inRam(v);
+    uint32_t w[3] = {};
+    if (entry)
+        std::memcpy(w, rdram + (v & 0x01FFFFFFu), sizeof(w));
     kh2::callOriginal(g_tracedOrig[n], rdram, ctx, runtime);
-    if (!entry || !inRam(obj))
+    int count = 0;
+    static const int rawCap = std::getenv("KH2_TRAP_RAW") ? std::atoi(std::getenv("KH2_TRAP_RAW")) : 0;
+    static int raw = 0;
+    if (entry && rawCap && raw < rawCap && !tracedOwner(vm))
+    {
+        ++raw;
+        std::printf("[raw] %08X %08X(%08X %08X %08X) -> %08X (%g)\n", vm, kTracedTraps[n], w[0], w[1], w[2],
+                    rd<uint32_t>(rdram, v), double(rd<float>(rdram, v)));
         return;
-    const uint32_t rec = rd<uint32_t>(rdram, obj + kObjSpawnRecord);
-    if (!inRam(rec) || rd<int16_t>(rdram, rec + kRecordSerial) != g_traceSerial || (rd<uint32_t>(rdram, rec) & 0xFFFF) > 0x2000)
+    }
+    if (!entry || !traced(rdram, vm, count))
         return;
-    static std::map<uint64_t, uint32_t> last;
-    const uint32_t r = rd<uint32_t>(rdram, v);
-    auto it = last.find(uint64_t(n) << 32 | w1);
-    if (it != last.end() && it->second == r)
-        return;
-    if (last.size() > 4000)
-        return;
-    last[uint64_t(n) << 32 | w1] = r;
-    std::printf("[trap] %08X(%08X) -> %08X (%g)\n", kTracedTraps[n], w1, r, double(rd<float>(rdram, v)));
+    std::printf("[vm %08X] ", vm);
+    std::printf("[trap] %08X %3d %08X(%08X %08X %08X) -> %08X (%g)\n", tracedOwner(vm), count, kTracedTraps[n], w[0],
+                w[1], w[2], rd<uint32_t>(rdram, v), double(rd<float>(rdram, v)));
     std::fflush(stdout);
 }
 template <size_t N> void tracedShim(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { traceTrap(N, rdram, ctx, runtime); }
@@ -1102,6 +1182,12 @@ bool install(PS2Runtime &runtime)
     {
         std::fprintf(stderr, "[enemies] could not hook the scripts' action push (0x%08X)\n", kTrapActPush);
         g_trapActPush = nullptr;
+    }
+    g_trapGetPlayer = runtime.lookupFunction(kTrapGetPlayer);
+    if (!g_trapGetPlayer || !runtime.replaceFunction(kTrapGetPlayer, &trapGetPlayerHook))
+    {
+        std::fprintf(stderr, "[enemies] could not hook the scripts' \"the player\" (0x%08X)\n", kTrapGetPlayer);
+        g_trapGetPlayer = nullptr;
     }
     g_trapTargetSearch = runtime.lookupFunction(kTrapTargetSearch);
     if (!g_trapTargetSearch || !runtime.replaceFunction(kTrapTargetSearch, &trapTargetSearchHook))

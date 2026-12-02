@@ -76,10 +76,13 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   let go as a fight began: its Keyblade's flag bytes (0x01000101) passed
   for a pointer into that file.
 
-Known: Dusks (M_EX990) that appear next to a client with the host far away
-mostly go back to sleep, leave and are made again, about once a second,
-until the host comes near. Something else in their script still depends on
-the host; KH2_TRAP_LOG=<serial> traces a script's traps for the search.
+- Dusks (M_EX990) that appeared next to a client with the host far away
+  left and were made again about once a second. Each action of an enemy's
+  script is its own thread, and a thread asks for "the player" (trap
+  0x171068) to measure how far away he is: a Dusk leaves when he is far. On
+  the host the answer is now the player nearest to the asking enemy (the
+  thread's object, VM +0x38). KH2_TRAP_LOG=<serial> traces a script's
+  traps; with KH2_TRAP_RAW=<lines>, the threads not yet known by owner too.
 
 ## Not covered
 

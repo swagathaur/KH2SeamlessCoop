@@ -458,6 +458,24 @@ PS2Runtime::RecompiledFunction g_trapActPush = nullptr;
 // The VM's memory: from its block's start (VM +0x10) to its variables' end.
 void pointScript(uint8_t *rdram, ScriptOf &sc, uint32_t want)
 {
+    // Off (KH2_POINT_SCRIPTS=1: as it was). It went through raw memory, from
+    // up to 0x4000 bytes before the script thread it had noted to 0x400 past
+    // it, and made every word that was our player's address the other
+    // player's avatar. The thread it had noted was long over by then, its
+    // memory another thread's or another thing's altogether: our own
+    // player's script threads were made the avatar's (their object, VM
+    // +0x38), so that as they ended the avatar was counted off (+0x488) and
+    // our player never was, could never be destroyed, and our form change,
+    // which waits for the old player to be gone, never ended (no commands, a
+    // lock-on that stayed); a form change was asked for the avatar; an
+    // avatar was torn down as the player. What a thread asks for is answered
+    // per thread now (trapGetPlayerHook), with nothing rewritten.
+    static const bool on = std::getenv("KH2_POINT_SCRIPTS") != nullptr;
+    if (!on)
+    {
+        sc.given = want;
+        return;
+    }
     if (!inRam(sc.vm))
         return;
     // (Every pass, not only when the choice changes: the script may ask for
@@ -1999,7 +2017,9 @@ void setOtherPlayers(const std::vector<std::array<float, 3>> &places, const std:
     g_others = places;
     g_otherObjects = avatars;
     g_otherObjects.resize(places.size(), 0);
-    g_anyOthers = !places.empty();
+    // (KH2_NO_NEAREST=1, tests: enemies as before the nearest-player changes: "the player" is ours for all of them.)
+    static const bool off = std::getenv("KH2_NO_NEAREST") != nullptr;
+    g_anyOthers = !places.empty() && !off;
 }
 std::vector<Request> takeRequests()
 {

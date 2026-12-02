@@ -108,15 +108,23 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   again after it: the avatar's remake did not come in two more tries.
 
 - The host could do nothing but turn the camera after a drive or a revert
-  in a fight (a lock-on that stayed, no commands): the form change waits
-  for the old player object to be gone (FUN_001B65E0 goes round on
-  FUN_001BA028), and an object that is going is only destroyed once its
-  drawn matrices (+0x8C, with its model at +0x80) are let go
-  (FUN_00198510). On the host, in a fight, the old base-look player's
-  stayed set for good. Why is not known (on a client they go within a
-  frame or two). Held for half a second on a going object, they are now
-  let go (puppets.cpp calcMotionsHook, "were still held" in the log).
-  Likely the same thing as a Heartless left at 0 HP with the lock-on on it.
+  in a fight (a lock-on that stayed, no commands). Cause: enemies.cpp
+  pointScript (Dec 1, with the nearest-player targeting) went through raw
+  memory around a script thread it had noted earlier (from up to 0x4000
+  bytes before it to 0x400 past it) and made every word that was our
+  player's address the other player's avatar. That thread was long over,
+  its memory reused: our own player's script threads became the avatar's
+  (VM +0x38), so as they ended the avatar was counted off (+0x488, down to
+  -2) and our player never was. An object that is counted on is never
+  destroyed (FUN_00198510), and our form change waits for the old player
+  to be gone (FUN_001B65E0 goes round on FUN_001BA028): it never ended.
+  The same rewriting put the avatar where our player belonged elsewhere
+  (effects' object, a form change asked for the avatar). pointScript no
+  longer writes anything: what a thread asks for is answered per thread
+  (trapGetPlayerHook). 9 drive/revert cycles in the Dusk fight with the
+  other player attacking: all over, counts at 0 (it stuck within 2-6
+  cycles before). "is still going after a second" in the log names what
+  holds an object that should be gone, should it happen again.
 - An avatar our removal makes leave is known by the removal itself
   (kh2puppets::leavingNow), not only by a 5 s window after it was asked;
   and a player object that is neither ours nor a known avatar being torn

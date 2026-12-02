@@ -174,9 +174,23 @@ bool unlinkPlayer(uint8_t *rdram, uint32_t obj)
     return found;
 }
 
+uint32_t rd0(const uint8_t *rdram, uint32_t a)
+{
+    uint32_t v;
+    std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4);
+    return v;
+}
 void teardownHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t obj = getRegU32(ctx, 4);
+    // (KH2_WATCH_HELD=1, tests: every store to our old player's +0x8C from its teardown on, as [write-watch] lines.)
+    if (std::getenv("KH2_WATCH_HELD") && obj && obj == g_ourPlayerShared.load() && ctx->pc == kPlayerTeardown && getRegU32(ctx, 31) == 0x001B6818u)
+    {
+        g_ps2WriteWatchBegin = (obj + 0x8C) & 0x01FFFFFFu;
+        g_ps2WriteWatchEnd = g_ps2WriteWatchBegin + 4;
+        std::printf("[watch] our old player %08X's +8C (%08X) is watched\n", obj, rd0(rdram, obj + 0x8C));
+        std::fflush(stdout);
+    }
     if (std::getenv("KH2_LEAVE_LOG"))
     {
         uint32_t w[4] = {}, fl[2] = {}, st = 0;
@@ -822,6 +836,29 @@ bool live(const uint8_t *rdram, uint32_t obj)
 // later): a drive starting then changed the avatar instead of our player
 // (our player's motion then called through nothing, the main thread stuck).
 // They are ours as it starts.
+// A drive or a revert is asked for an object (FUN_001B6B10(player, form));
+// the form change then waits for that object to be gone. Asked for an avatar
+// (the game's player pointers show one for its first frames), it waited for
+// good: the avatar is not what gets changed. It is asked for our player.
+constexpr uint32_t kFormStart = 0x001B6B10;
+PS2Runtime::RecompiledFunction g_formStart = nullptr;
+void formStartHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == kFormStart)
+    {
+        const uint32_t asked = getRegU32(ctx, 4), ours = g_ourPlayerShared.load();
+        bool avatar = false;
+        for (const auto &av : g_avatarObjs)
+            avatar = avatar || (asked && av.load(std::memory_order_relaxed) == asked);
+        if (avatar && ours && asked != ours)
+        {
+            std::printf("[avatars] a form change is asked for the avatar %08X: for our player %08X\n", asked, ours);
+            std::fflush(stdout);
+            SET_GPR_U32(ctx, 4, ours);
+        }
+    }
+    kh2::callOriginal(g_formStart, rdram, ctx, runtime);
+}
 constexpr uint32_t kFormTaskBody = 0x001B65E0;
 PS2Runtime::RecompiledFunction g_formTaskBody = nullptr;
 void formTaskHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -977,6 +1014,9 @@ bool install(PS2Runtime &runtime)
     g_wrapAngle = runtime.lookupFunction(kWrapAngle);
     if (!g_wrapAngle || !runtime.replaceFunction(kWrapAngle, &wrapAngleHook))
         g_wrapAngle = nullptr;
+    g_formStart = runtime.lookupFunction(kFormStart);
+    if (!g_formStart || !runtime.replaceFunction(kFormStart, &formStartHook))
+        g_formStart = nullptr;
     g_formTaskBody = runtime.lookupFunction(kFormTaskBody);
     if (!g_formTaskBody || !runtime.replaceFunction(kFormTaskBody, &formTaskHook))
         g_formTaskBody = nullptr;

@@ -751,6 +751,48 @@ void objUpdateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     }
     kh2::callOriginal(g_objUpdate, rdram, ctx, runtime);
 }
+// (KH2_ATTACK_LOG=1: an attack's two objects (+8, +0x10) are counted on as it is made (their +0x488) and counted off as
+// it ends; an attack whose objects changed in between leaves one object counted on for good.)
+constexpr uint32_t kAttackMake[] = {0x0018D050u, 0x0018D238u}, kAttackEnd[] = {0x0018D420u, 0x0018D500u, 0x0018D590u};
+PS2Runtime::RecompiledFunction g_attackMake[2] = {}, g_attackEnd[3] = {};
+std::map<uint32_t, std::pair<uint32_t, uint32_t>> g_attacks; // EE thread
+template <size_t N> void attackMakeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == kAttackMake[N])
+    {
+        if (g_attacks.size() > 4096)
+            g_attacks.clear();
+        g_attacks[getRegU32(ctx, 4)] = {getRegU32(ctx, 5), getRegU32(ctx, 6)};
+    }
+    kh2::callOriginal(g_attackMake[N], rdram, ctx, runtime);
+}
+template <size_t N> void attackEndHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == kAttackEnd[N])
+    {
+        const uint32_t rec = getRegU32(ctx, 4);
+        uint32_t now[2] = {};
+        std::memcpy(&now[0], rdram + ((rec + 8) & 0x01FFFFFFu), 4);
+        std::memcpy(&now[1], rdram + ((rec + 0x10) & 0x01FFFFFFu), 4);
+        const auto it = g_attacks.find(rec);
+        static int told = 0;
+        if (it == g_attacks.end())
+        {
+            if (told++ < 40)
+                std::printf("[attack] %08X ends (%08X, %08X; from %08X) and was not seen being made\n", rec, now[0], now[1],
+                            getRegU32(ctx, 31));
+        }
+        else
+        {
+            if ((it->second.first != now[0] || it->second.second != now[1]) && told++ < 40)
+                std::printf("[attack] %08X was made for %08X, %08X and ends for %08X, %08X (from %08X)\n", rec, it->second.first,
+                            it->second.second, now[0], now[1], getRegU32(ctx, 31));
+            g_attacks.erase(it);
+        }
+        std::fflush(stdout);
+    }
+    kh2::callOriginal(g_attackEnd[N], rdram, ctx, runtime);
+}
 std::atomic<int64_t> g_lastWalkMs{0};
 int64_t wallMs()
 {
@@ -777,40 +819,32 @@ void calcMotionsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             int count = 0;
             for (uint32_t o = word(0x01D48DA0u); ok(o) && count < 512; o = word(o + 0x8B4))
                 objects[count++] = o;
-            // An object that is going is destroyed once its drawn matrices are
-            // let go (FUN_00198510: its model at +0x80 and its matrices at
-            // +0x8C both set: not yet). It is not drawn any more by then, and
-            // the game lets them go within a frame or two. On the host, in a
-            // fight, our own old player's (a drive or a revert) were not: the
-            // form change waits for the old player to be gone (FUN_001B65E0,
-            // FUN_001BA028), so it never ended: no commands, a lock-on that
-            // stayed. Why they stay is not known; held for half a second, they
-            // are let go here.
+            // (An object that is going is destroyed only once its list of
+            // effects is empty (FUN_00198510: its model at +0x80 and the list's
+            // head at +0x8C both set: not yet; an effect leaves the list when
+            // it is over, FUN_001DE610) and nothing counts on it any more
+            // (+0x488: its script threads and attacks). Our form change waits
+            // for our old player to be gone. Still going a second later: said
+            // once, with what holds it.)
             {
-                static std::map<uint32_t, std::pair<uint32_t, int>> going; // object -> (its +0x8C, walks seen)
-                if (going.size() > 64)
-                    going.clear();
+                static std::map<uint32_t, int> waits; // going object -> walks seen
+                if (waits.size() > 64)
+                    waits.clear();
                 for (int i = 0; i < count; ++i)
                 {
                     const uint32_t o = objects[i];
-                    const uint32_t held = word(o + 0x8C);
-                    if (!(word(o + 0x108) & 0x10000000u) || !word(o + 0x80) || !held)
+                    if (!(word(o + 0x108) & 0x10000000u))
                     {
-                        going.erase(o);
+                        waits.erase(o);
                         continue;
                     }
-                    std::pair<uint32_t, int> &g = going[o];
-                    if (g.first != held)
-                        g = {held, 0};
-                    if (++g.second < 60) // (the walk runs twice a frame)
+                    if (++waits[o] != 120) // (the walk runs twice a frame)
                         continue;
-                    const uint32_t zero = 0;
-                    std::memcpy(rdram + ((o + 0x8C) & 0x01FFFFFFu), &zero, 4);
-                    going.erase(o);
-                    const uint32_t rec = word(o + 0x8);
-                    std::printf("[puppets] %08X (entry %04X) is going and its drawn matrices (%08X) were still held after half a "
-                                "second: let go, so that it can be destroyed\n",
-                                o, ok(rec) ? word(rec) & 0xFFFF : 0, held);
+                    const uint32_t inst = word(o + 0x8C), rec = word(o + 0x8);
+                    std::printf("[puppets] %08X (entry %04X) is still going after a second: counted on by %d; its first effect %08X "
+                                "(object %08X, flags %08X)\n",
+                                o, ok(rec) ? word(rec) & 0xFFFF : 0, int(word(o + 0x488)), inst, ok(inst) ? word(inst + 0x48) : 0,
+                                ok(inst) && ok(word(inst + 0x40)) ? word(word(inst + 0x40) + 8) : 0);
                     std::fflush(stdout);
                 }
             }
@@ -1130,6 +1164,17 @@ bool install(PS2Runtime &runtime)
     g_boneMatrix = runtime.lookupFunction(kBoneMatrix);
     if (!g_boneMatrix || !runtime.replaceFunction(kBoneMatrix, &boneMatrixHook))
         g_boneMatrix = nullptr;
+    if (std::getenv("KH2_ATTACK_LOG"))
+    {
+        static const PS2Runtime::RecompiledFunction makes[] = {&attackMakeHook<0>, &attackMakeHook<1>};
+        static const PS2Runtime::RecompiledFunction ends[] = {&attackEndHook<0>, &attackEndHook<1>, &attackEndHook<2>};
+        for (size_t i = 0; i < 2; ++i)
+            if ((g_attackMake[i] = runtime.lookupFunction(kAttackMake[i])))
+                runtime.replaceFunction(kAttackMake[i], makes[i]);
+        for (size_t i = 0; i < 3; ++i)
+            if ((g_attackEnd[i] = runtime.lookupFunction(kAttackEnd[i])))
+                runtime.replaceFunction(kAttackEnd[i], ends[i]);
+    }
     if (std::getenv("KH2_UPDATE_LOG"))
     {
         g_objUpdate = runtime.lookupFunction(0x001B9420u);

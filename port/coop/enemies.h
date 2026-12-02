@@ -12,6 +12,7 @@
 
 #include "hits.h"
 
+#include <array>
 #include <cstdint>
 
 class PS2Runtime;
@@ -60,6 +61,20 @@ void applyDamage(const uint8_t *rdram, uint8_t world, uint8_t room, int16_t seri
 // rules above (5, 6: the HP step takes it as it is), a finisher? (For the HP
 // of it, which follows.)
 void noteClientHit(int16_t serial, bool skipsRules, bool finisher);
+
+// Host: where the other players in our room are. Our game's spawn triggers
+// take any of them for the player: whoever walks in sets the spawn off, and
+// our game makes the enemies (enemies.cpp, areaTest).
+void setOtherPlayers(const std::vector<std::array<float, 3>> &places);
+// Client: enemies of ours alone, for the host's game to make too (they are
+// not taken away); host: such a request.
+struct Request
+{
+    int16_t serial;
+    uint16_t entry;
+};
+std::vector<Request> takeRequests();
+void onSpawnRequest(const uint8_t *rdram, uint8_t world, uint8_t room, int16_t serial, uint16_t entry);
 
 // Client: the host's latest enemies (from the session callback).
 void onHostStates(const kh2net::EnemyStates &states, double now);

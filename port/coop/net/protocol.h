@@ -71,6 +71,7 @@ enum class GameEventType : uint16_t
     MissionFailed = 11, // host -> clients: its mission failed (ours fails with it)
     SkipIntent = 22,    // host -> clients: the host skips the cutscene playing: world u8, room u8, event u16 (all skip it)
     Grant = 23,         // host -> clients: its game granted this: kind u8, id u32, arg u32, world u8, room u8, event u16 (grants.h)
+    SpawnRequest = 24,  // client -> host: an enemy of ours alone, for the host's game to make: world u8, room u8, serial i16, entry u16
     MissionComplete = 21, // host -> clients: its mission was completed: mission id u32, the complete's argument u32 (mission.h)
     SpellCast = 12,
     SpawnSeed = 14,     // host -> clients: world u8, room u8, seed u32: this room's random spawn picks (enemies.h)

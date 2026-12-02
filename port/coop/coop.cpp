@@ -1,5 +1,6 @@
 #include "coop.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -733,6 +734,16 @@ void makeSession()
             std::memcpy(&mid, data.data(), 4);
             std::memcpy(&marg, data.data() + 4, 4);
             kh2mission::onHostCompleted(const_cast<uint8_t *>(g_rdram), mid, marg);
+            return;
+        }
+        if (type == static_cast<uint16_t>(kh2net::GameEventType::SpawnRequest) && g_session->isHost() && g_rdram &&
+            g_opt.sharedEnemies && data.size() == 6)
+        {
+            int16_t serial;
+            uint16_t entry;
+            std::memcpy(&serial, data.data() + 2, 2);
+            std::memcpy(&entry, data.data() + 4, 2);
+            kh2enemies::onSpawnRequest(g_rdram, data[0], data[1], serial, entry);
             return;
         }
         if (type == static_cast<uint16_t>(kh2net::GameEventType::Grant) && !g_session->isHost() && g_rdram &&
@@ -1560,6 +1571,20 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
                         g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::EnemyKill), data);
                         break;
                     }
+            // Where the others in our room are: our spawn triggers go off
+            // for any of them (enemies.h).
+            {
+                std::vector<std::array<float, 3>> places;
+                const double t = now();
+                for (const auto &[id, r] : g_remotes)
+                {
+                    kh2net::PlayerState ps;
+                    if (r.interp.sample(t, ps) && t - r.interp.lastArrival() < 1.0 && ps.world == me.now.world &&
+                        ps.room == me.now.room && ps.hp > 0)
+                        places.push_back({ps.pos[0], ps.pos[1], ps.pos[2]});
+                }
+                kh2enemies::setOtherPlayers(places);
+            }
             if (guestFrame / 3 != g_lastEnemyFrame / 3 && me.now.world != 0)
             {
                 g_lastEnemyFrame = guestFrame;
@@ -1586,8 +1611,19 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
                  kh2enemies::clientTick(const_cast<uint8_t *>(rdram), me.now.world, me.now.room, now()))
                 g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::EnemyDamage),
                                      kh2enemies::encodeDamage(me.now.world, me.now.room, d));
+            for (const kh2enemies::Request &q : kh2enemies::takeRequests())
+            {
+                std::vector<uint8_t> d(6);
+                d[0] = me.now.world;
+                d[1] = me.now.room;
+                std::memcpy(d.data() + 2, &q.serial, 2);
+                std::memcpy(d.data() + 4, &q.entry, 2);
+                g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::SpawnRequest), d);
+            }
         }
     }
+    if (!(g_opt.sharedEnemies && g_session->isHost()))
+        kh2enemies::setOtherPlayers({});
     kh2hits::setCapture(g_opt.sharedEnemies && !g_session->isHost());
     kh2hits::setKillCapture(g_opt.sharedEnemies && g_session->isHost());
     // Random enemy sets (enemies.h): the host's seed for each room it enters.

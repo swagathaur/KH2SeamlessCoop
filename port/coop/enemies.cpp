@@ -2,13 +2,16 @@
 #include "hits.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <set>
@@ -20,6 +23,7 @@
 #include "puppets.h"
 #include "hle_call.h"
 #include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
 
 namespace kh2enemies
 {
@@ -80,6 +84,7 @@ struct Follow
     double killedAt = -1;    // when we finished it off (its body should go soon after)
     bool removed = false;    // we had to take the body away ourselves
     double firstSeen = -1;   // when our game made it (one the host never has goes)
+    double askedHost = -100; // ... after the host was asked to make it too
     double hostDeadAt = -1;  // when the host's first said 0 HP (its killing blow should follow)
     bool ownKill = false;    // our player's blow killed it (hits.cpp gave it its AI back)
 };
@@ -106,6 +111,9 @@ struct Made
     uint32_t object = 0;  // what it made (0: not yet / failed)
 };
 std::map<int16_t, Made> g_made;
+std::vector<Request> g_requests;      // client: enemies of ours alone, for the host to make
+std::set<int16_t> g_hostHad;          // host: serials our game has had in this room
+uint16_t g_hostHadRoom = 0xFFFF;
 std::map<uint16_t, double> g_preloaded; // entry -> when its files were requested, this room
 std::set<uint16_t> g_cached; // entries read into kh2formcache's batches instead (our player in a form), this room
 std::vector<std::pair<uint32_t, uint32_t>> g_thaw; // (object, flags before) to give their AI back
@@ -122,9 +130,160 @@ constexpr uint32_t kSpawnUnit = 0x00199890;
 PS2Runtime::RecompiledFunction g_spawnUnit = nullptr;
 std::atomic<bool> g_hostSpawns{false};
 
+// (A spawn of ours for the host's enemy: let through, makeNative.)
+std::atomic<int32_t> g_allowSerial{-1};
+
+// The room's spawn data as the game holds it: its units (0x01C60588, 12
+// bytes each: name, flags, YS::UNIT_GROUP*; their number at 0x0034ED00), a
+// group's data at +8 (its type at +0: 2 spawns when the player walks into
+// one of its areas, FUN_0019A808; object records' number u16 at +4) and its
+// object records at +0x24 (0x40 each: entry +0, place +4, serial +0x1E).
+constexpr uint32_t kUnits = 0x01C60588u, kUnitCount = 0x0034ED00u, kUnitSize = 0xC;
+constexpr uint32_t kGroupData = 8, kGroupRecords = 0x24;
+// Our own spawn record of a serial and entry, and its group; 0 if the
+// room's programs here have none.
+uint32_t findRecord(const uint8_t *rdram, int16_t serial, uint16_t entry, uint32_t &groupOut)
+{
+    const int32_t units = rd<int32_t>(rdram, kUnitCount);
+    for (int32_t u = 0; u < units && u < 64; ++u)
+    {
+        const uint32_t group = rd<uint32_t>(rdram, kUnits + u * kUnitSize + 8);
+        if (!inRam(group))
+            continue;
+        const uint32_t data = rd<uint32_t>(rdram, group + kGroupData);
+        const uint32_t records = rd<uint32_t>(rdram, group + kGroupRecords);
+        if (!inRam(data) || !inRam(records))
+            continue;
+        const uint32_t count = rd<uint16_t>(rdram, data + 4);
+        for (uint32_t i = 0; i < count && i < 256; ++i)
+        {
+            const uint32_t r = records + i * 0x40;
+            if ((rd<uint32_t>(rdram, r) & 0xFFFF) == entry && rd<int16_t>(rdram, r + kRecordSerial) == serial)
+            {
+                groupOut = group;
+                return r;
+            }
+        }
+    }
+    return 0;
+}
+
+// An enemy made the game's own way from this game's spawn record of it: the
+// group's count of it (FUN_0019AB30(group, serial), as the game's own
+// spawns do first) and FUN_00199890(record, group, place). It belongs to
+// its group here as on the host, with its arguments, and needs no files
+// read: the room's own enemies were read with the room.
+constexpr uint32_t kGroupCount = 0x0019AB30u;
+void makeNative(int16_t serial, uint16_t entry, const float pos[3], uint16_t room, std::function<void(uint32_t)> done)
+{
+    struct State
+    {
+        int step = 0;
+        uint32_t record = 0, group = 0;
+        float pos[3];
+    };
+    auto st = std::make_shared<State>();
+    std::memcpy(st->pos, pos, sizeof(st->pos));
+    kh2guest::post([st, serial, entry, room, done](const kh2guest::Env &env, uint32_t result, bool) -> std::optional<kh2guest::Call> {
+        const auto finish = [&](uint32_t obj) -> std::optional<kh2guest::Call> {
+            g_allowSerial = -1;
+            if (done)
+                done(obj);
+            return std::nullopt;
+        };
+        switch (st->step++)
+        {
+        case 0:
+        {
+            const kh2state::State now = kh2state::read(env.rdram);
+            if (uint16_t(now.now.world << 8 | now.now.room) != room || rd<uint32_t>(env.rdram, kh2state::addr::MapJumpTask))
+                return finish(0);
+            for (const Local &e : scan(env.rdram))
+                if (e.serial == serial && e.entry == entry)
+                    return finish(0); // (here meanwhile)
+            st->record = findRecord(env.rdram, serial, entry, st->group);
+            if (!st->record)
+                return finish(0);
+            return kh2guest::Call{kGroupCount, {st->group, uint32_t(uint16_t(serial))}, {}};
+        }
+        case 1:
+        {
+            const float p[4] = {st->pos[0], st->pos[1], st->pos[2], 1.0f};
+            std::memcpy(env.host(env.scratch), p, 16);
+            g_allowSerial = serial;
+            return kh2guest::Call{kSpawnUnit, {st->record, st->group, env.scratch}, {}};
+        }
+        default:
+            return finish(result);
+        }
+    });
+}
+
+// Host: where the other players in our room are (coop.cpp, every tick).
+std::mutex g_othersMutex;
+std::vector<std::array<float, 3>> g_others;
+std::atomic<bool> g_anyOthers{false};
+// A spawn group's areas ask "is the player in here?" each frame
+// (FUN_0019A048: the area's method at vtable +8, (area, place), one of the
+// three below, called with the group in s1 and returning to 0x0019A170).
+// On the host, for a group that spawns enemies (type 2), the answer is yes
+// when any player is: whoever walks into a trigger sets the host's spawn
+// off, and the host's game makes the enemies for everyone.
+constexpr uint32_t kAreaTests[3] = {0x001DB298u, 0x00321B20u, 0x001DB368u};
+constexpr uint32_t kAreaTestReturn = 0x0019A170u;
+PS2Runtime::RecompiledFunction g_areaTest[3] = {};
+void areaTest(int which, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t area = getRegU32(ctx, 4), place = getRegU32(ctx, 5), ra = getRegU32(ctx, 31);
+    const uint32_t group = getRegU32(ctx, 17);
+    const bool entry = ctx->pc == kAreaTests[which];
+    kh2::callOriginal(g_areaTest[which], rdram, ctx, runtime);
+    if (!entry || !g_anyOthers.load(std::memory_order_relaxed) || ra != kAreaTestReturn || ctx->pc != ra ||
+        getRegU32(ctx, 2) != 0 || !inRam(group) || !inRam(place))
+        return;
+    const uint32_t data = rd<uint32_t>(rdram, group + kGroupData);
+    if (!inRam(data) || rd<uint8_t>(rdram, data) != 2)
+        return;
+    std::vector<std::array<float, 3>> others;
+    {
+        std::lock_guard<std::mutex> lock(g_othersMutex);
+        others = g_others;
+    }
+    uint8_t kept[16];
+    std::memcpy(kept, rdram + (place & 0x01FFFFFFu), 16);
+    for (const auto &o : others)
+    {
+        const float p[4] = {o[0], o[1], o[2], 1.0f};
+        std::memcpy(rdram + (place & 0x01FFFFFFu), p, 16);
+        SET_GPR_U32(ctx, 4, area);
+        SET_GPR_U32(ctx, 5, place);
+        SET_GPR_U32(ctx, 31, ra);
+        ctx->pc = kAreaTests[which];
+        kh2::callOriginal(g_areaTest[which], rdram, ctx, runtime);
+        if (ctx->pc == ra && getRegU32(ctx, 2) != 0)
+        {
+            static uint32_t lastGroup = 0;
+            if (lastGroup != group)
+            {
+                lastGroup = group;
+                std::printf("[enemies] another player walked into a spawn trigger (group %u): our game sets it off\n",
+                            unsigned(rd<uint16_t>(rdram, data + 2)));
+                std::fflush(stdout);
+            }
+            break;
+        }
+    }
+    std::memcpy(rdram + (place & 0x01FFFFFFu), kept, 16);
+}
+void areaTest0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(0, rdram, ctx, runtime); }
+void areaTest1(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(1, rdram, ctx, runtime); }
+void areaTest2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(2, rdram, ctx, runtime); }
+
 void spawnUnitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    if (ctx->pc == kSpawnUnit && g_hostSpawns.load(std::memory_order_relaxed))
+    if (ctx->pc == kSpawnUnit && g_hostSpawns.load(std::memory_order_relaxed) &&
+        !(inRam(getRegU32(ctx, 4)) &&
+          rd<int16_t>(rdram, getRegU32(ctx, 4) + kRecordSerial) == g_allowSerial.load(std::memory_order_relaxed)))
     {
         const uint32_t record = getRegU32(ctx, 4);
         const uint32_t entry = inRam(record) ? (rd<uint32_t>(rdram, record) & 0xFFFF) : 0;
@@ -469,6 +628,18 @@ bool install(PS2Runtime &runtime)
         std::fprintf(stderr, "[enemies] could not hook the room spawn script (0x%08X)\n", kAreaOp);
         g_areaOp = nullptr;
     }
+    {
+        static const PS2Runtime::RecompiledFunction hooks[3] = {&areaTest0, &areaTest1, &areaTest2};
+        for (int i = 0; i < 3; ++i)
+        {
+            g_areaTest[i] = runtime.lookupFunction(kAreaTests[i]);
+            if (!g_areaTest[i] || !runtime.replaceFunction(kAreaTests[i], hooks[i]))
+            {
+                std::fprintf(stderr, "[enemies] could not hook a spawn area's test (0x%08X)\n", kAreaTests[i]);
+                g_areaTest[i] = nullptr;
+            }
+        }
+    }
     g_spawnUnit = runtime.lookupFunction(kSpawnUnit);
     if (!g_spawnUnit || !runtime.replaceFunction(kSpawnUnit, &spawnUnitHook))
     {
@@ -514,8 +685,21 @@ kh2net::EnemyStates snapshot(const uint8_t *rdram, uint8_t world, uint8_t room, 
     s.tick = tick;
     s.world = world;
     s.room = room;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const uint16_t key = uint16_t(world << 8 | room);
+        if (key != g_hostHadRoom || rd<uint32_t>(rdram, kh2state::addr::MapJumpTask))
+        {
+            g_hostHadRoom = key;
+            g_hostHad.clear();
+        }
+    }
     for (const Local &e : scan(rdram))
     {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_hostHad.insert(e.serial);
+        }
         if (s.enemies.size() >= kh2net::kMaxEnemies)
             break;
         kh2net::EnemyState es;
@@ -662,6 +846,34 @@ static void makeMissing(uint8_t *rdram, const std::vector<Local> &locals, double
             continue; // made (and gone since: it died here), or being made
         if (m.posted && !m.object)
             m.posted = false; // the last try made nothing: again
+        // Our own spawn record of it (the same room programs as the host's):
+        // made from it the game's own way, at once, a scene playing or not,
+        // several in a row. Not with our player in a form (below).
+        {
+            uint32_t group = 0;
+            if (!ourForm && st.player.valid && !rd<uint32_t>(rdram, kh2state::addr::MapJumpTask) &&
+                findRecord(rdram, h.serial, h.entry, group))
+            {
+                m.posted = true;
+                m.postedAt = now;
+                const int16_t serial = h.serial;
+                const uint16_t entry = h.entry;
+                const uint16_t room = g_followRoom;
+                std::printf("[enemies] the host's %04X #%d: made here from our room's spawn record\n", entry, serial);
+                std::fflush(stdout);
+                makeNative(serial, entry, h.pos, room, [serial, entry, room](uint32_t obj) {
+                    std::printf("[enemies] made %04X #%d -> %08X\n", entry, serial, obj);
+                    std::fflush(stdout);
+                    std::lock_guard<std::mutex> lock(g_mutex);
+                    if (g_followRoom != room)
+                        return;
+                    auto it = g_made.find(serial);
+                    if (it != g_made.end())
+                        it->second.object = obj;
+                });
+                continue;
+            }
+        }
         auto pre = g_preloaded.find(h.entry);
         // (Not while our player is not there yet (a room loading): whether
         // it is in a form is not known then, and the read would only run
@@ -849,8 +1061,21 @@ std::vector<Damage> clientTick(uint8_t *rdram, uint8_t world, uint8_t room, doub
                 std::fflush(stdout);
                 killCopy(rdram, f, e, now);
             }
-            else if (!f.placed && !hostHadIt && !f.killed && f.firstSeen >= 0 && now - f.firstSeen > 3.0 &&
-                     now - g_sharedSince > 6.0) // (the host's room has had time to make its own)
+            else if (!f.placed && !hostHadIt && !f.killed && f.firstSeen >= 0 && now - f.firstSeen > 1.0 &&
+                     now - g_sharedSince > 3.0 && now - f.firstSeen <= 12.0)
+            {
+                // Ours alone (our game made it before the host's led here):
+                // the host is asked to make it too, and it stays.
+                if (now - f.askedHost > 2.0)
+                {
+                    f.askedHost = now;
+                    g_requests.push_back({e.serial, e.entry});
+                    std::printf("[enemies] %04X #%d is ours alone: asking the host's game to make it\n", e.entry, e.serial);
+                    std::fflush(stdout);
+                }
+            }
+            else if (!f.placed && !hostHadIt && !f.killed && f.firstSeen >= 0 && now - f.firstSeen > 12.0 &&
+                     now - g_sharedSince > 6.0) // (the host's game could not make it)
             {
                 // Our game made it (we set off a wave, or our own wave program
                 // went on to the next one) and the host's game has not: in the
@@ -1184,5 +1409,51 @@ void thawAfterSession(uint8_t *rdram)
         std::memcpy(rdram + ((obj + kObjFlags) & 0x01FFFFFFu), &back, 4);
     }
     g_thaw.clear();
+}
+void setOtherPlayers(const std::vector<std::array<float, 3>> &places)
+{
+    std::lock_guard<std::mutex> lock(g_othersMutex);
+    g_others = places;
+    g_anyOthers = !places.empty();
+}
+
+std::vector<Request> takeRequests()
+{
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<Request> out;
+    out.swap(g_requests);
+    return out;
+}
+
+void onSpawnRequest(const uint8_t *rdram, uint8_t world, uint8_t room, int16_t serial, uint16_t entry)
+{
+    const kh2state::State st = kh2state::read(rdram);
+    if (st.now.world != world || st.now.room != room)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_hostHad.count(serial))
+            return; // (ours had it: it is here, or it died here)
+    }
+    uint32_t group = 0;
+    const uint32_t record = findRecord(rdram, serial, entry, group);
+    if (!record)
+    {
+        std::printf("[enemies] a client's %04X #%d is not in our room's spawn data\n", entry, serial);
+        std::fflush(stdout);
+        return;
+    }
+    float pos[3];
+    std::memcpy(pos, rdram + ((record + 4) & 0x01FFFFFFu), sizeof(pos));
+    std::printf("[enemies] a client has %04X #%d and we do not: our game makes it too\n", entry, serial);
+    std::fflush(stdout);
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_hostHad.insert(serial);
+    }
+    makeNative(serial, entry, pos, uint16_t(world << 8 | room), [serial, entry](uint32_t obj) {
+        std::printf("[enemies] made %04X #%d -> %08X\n", entry, serial, obj);
+        std::fflush(stdout);
+    });
 }
 } // namespace kh2enemies

@@ -55,6 +55,15 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   finish, and not when it took longer (a mission's opening). The host now
   sends each enemy's scale and state bits with its motion and the copies
   take them; the wait is gone.
+- Enemy spawns in co-op. A room's spawn triggers only looked at the
+  host's own player, a client's own trigger spawns were dropped, and a
+  client's copies were built by hand one at a time after a wait. Now: the
+  host's spawn areas (type 2 groups, FUN_0019A048's area test) count any
+  player in the room as the player, so whoever walks in sets the host's
+  spawn off; a client makes each of the host's enemies from its own spawn
+  record of it the game's way (FUN_00199890) as soon as the host has it,
+  far away or in a scene; and an enemy only a client has is asked of the
+  host (SpawnRequest) instead of being taken away.
 
 ## Not covered
 

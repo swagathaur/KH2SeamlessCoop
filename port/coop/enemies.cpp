@@ -279,6 +279,79 @@ void areaTest0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTes
 void areaTest1(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(1, rdram, ctx, runtime); }
 void areaTest2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(2, rdram, ctx, runtime); }
 
+// An enemy's script fades it out and takes it away when the player is not
+// around (the script's fade-out trap, FUN_00171E00(v): v[0] -> {.., object};
+// a Dusk nobody comes near gives up within a second). The script only knows
+// our own player. On the host, with another player nearer to the enemy than
+// ours is, it stays: the spawn that player set off (areaTest) would
+// otherwise be made, taken away and made again for as long as they stood
+// there, and nobody near it ever saw an enemy.
+constexpr uint32_t kTrapFadeOut = 0x00171E00u;
+constexpr float kOtherPlayerNear = 3000.0f;
+PS2Runtime::RecompiledFunction g_trapFadeOut = nullptr;
+void trapFadeOutHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == kTrapFadeOut && g_anyOthers.load(std::memory_order_relaxed))
+    {
+        const uint32_t v = getRegU32(ctx, 4);
+        const uint32_t ref = inRam(v) ? rd<uint32_t>(rdram, v) : 0;
+        const uint32_t obj = inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0;
+        const uint32_t rec = inRam(obj) ? rd<uint32_t>(rdram, obj + kObjSpawnRecord) : 0;
+        const uint32_t player = rd<uint32_t>(rdram, kh2state::addr::PlayerPtr);
+        if (inRam(rec) && rd<uint8_t>(rdram, rec + 0x1C) == 2 && inRam(player) && obj != player)
+        {
+            const auto place = [&](uint32_t o, float out[3]) {
+                std::memcpy(out, rdram + ((o + kh2state::addr::ObjPos) & 0x01FFFFFFu), 12);
+            };
+            const auto dist = [](const float a[3], const float b[3]) {
+                const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+                return std::sqrt(x * x + y * y + z * z);
+            };
+            float at[3], ours[3];
+            place(obj, at);
+            place(player, ours);
+            const float own = dist(at, ours);
+            bool stay = false;
+            {
+                std::lock_guard<std::mutex> lock(g_othersMutex);
+                for (const auto &o : g_others)
+                {
+                    const float d = dist(at, o.data());
+                    stay = stay || (d < own && d < kOtherPlayerNear);
+                }
+            }
+            if (stay)
+            {
+                static uint32_t last = 0;
+                if (last != obj)
+                {
+                    last = obj;
+                    std::printf("[enemies] %08X would leave (our player is far): another player is near, it stays\n", obj);
+                    std::fflush(stdout);
+                }
+                ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+        }
+    }
+    kh2::callOriginal(g_trapFadeOut, rdram, ctx, runtime);
+}
+
+// Diagnostics (KH2_FADE_LOG=1): who starts a fade (FUN_001AD990(fade, ...)).
+PS2Runtime::RecompiledFunction g_fadeStart = nullptr;
+void fadeStartHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    static int n = 0;
+    if (n < 400)
+    {
+        ++n;
+        std::printf("[enemies] fade %08X started from %08X (s0 %08X)\n", getRegU32(ctx, 4), getRegU32(ctx, 31),
+                    getRegU32(ctx, 16));
+        std::fflush(stdout);
+    }
+    kh2::callOriginal(g_fadeStart, rdram, ctx, runtime);
+}
+
 void spawnUnitHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == kSpawnUnit && g_hostSpawns.load(std::memory_order_relaxed) &&
@@ -639,6 +712,18 @@ bool install(PS2Runtime &runtime)
                 g_areaTest[i] = nullptr;
             }
         }
+    }
+    g_trapFadeOut = runtime.lookupFunction(kTrapFadeOut);
+    if (!g_trapFadeOut || !runtime.replaceFunction(kTrapFadeOut, &trapFadeOutHook))
+    {
+        std::fprintf(stderr, "[enemies] could not hook the script's fade-out (0x%08X)\n", kTrapFadeOut);
+        g_trapFadeOut = nullptr;
+    }
+    if (const char *e = std::getenv("KH2_FADE_LOG"); e && *e == '1')
+    {
+        g_fadeStart = runtime.lookupFunction(0x001AD990u);
+        if (g_fadeStart)
+            runtime.replaceFunction(0x001AD990u, &fadeStartHook);
     }
     g_spawnUnit = runtime.lookupFunction(kSpawnUnit);
     if (!g_spawnUnit || !runtime.replaceFunction(kSpawnUnit, &spawnUnitHook))

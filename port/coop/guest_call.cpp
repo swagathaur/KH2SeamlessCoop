@@ -58,6 +58,8 @@ void postCall(Call call, std::function<void(const Env &, uint32_t)> done, int ch
         channel);
 }
 
+bool busy() { return g_active != nullptr; }
+
 void runPending(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t hookAddress, int channel)
 {
     channel = channel == kGummi ? kGummi : kField;

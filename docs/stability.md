@@ -96,6 +96,17 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   object taken off that list while not on it (FUN_00320468 looked for it
   for ever; now a no-op, logged as "is not on it").
 
+- A player's own character went (no player, no HUD of its own; the other
+  player's gauge stayed) and its game did nothing queued from then on (no
+  room change, no avatar): another player's avatar was made again in a
+  fight (its Keyblade's files went as we reverted from a form), the
+  avatar's leave cleared the game's player pointers, ours too, and the
+  job's next step, which puts them back, was only run "at the player":
+  with no player pointer it never ran. A job part way now goes on at the
+  object it started at (puppets.cpp buildMatrixHook, kh2guest::busy).
+  Seen once here before the change (all of kPlayerRefs at 0); not caught
+  again after it: the avatar's remake did not come in two more tries.
+
 ## Not covered
 
 Summons through the command menu (the menu's cursor is hard to drive

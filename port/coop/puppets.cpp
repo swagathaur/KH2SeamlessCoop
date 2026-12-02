@@ -805,8 +805,19 @@ void buildMatrixHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         // Once a frame, at the player: run queued guest-side jobs.
         uint32_t player;
         std::memcpy(&player, rdram + kh2state::addr::PlayerPtr, 4);
-        if (player && getRegU32(ctx, 4) == player)
+        // (A job part way goes on at the object it started at, whatever the
+        // player pointer says by then: a player-class object's leave clears
+        // the game's player pointers, ours too, and the step that puts them
+        // back is the job's next one. Waiting for the pointer, that step
+        // never came: our player was "gone" for good, with its HUD, and no
+        // job ran again: a player's avatar made again in a fight.)
+        static uint32_t jobAt = 0;
+        const uint32_t at = getRegU32(ctx, 4);
+        if ((player && at == player) || (at && at == jobAt && kh2guest::busy()))
+        {
+            jobAt = at;
             kh2guest::runPending(rdram, ctx, runtime, kh2state::addr::ObjBuildMatrix); // may not return
+        }
     }
     stepFrozenMotion(rdram, ctx, runtime, getRegU32(ctx, 4));
     if (g_any.load(std::memory_order_relaxed) || g_anyOverride.load(std::memory_order_relaxed))

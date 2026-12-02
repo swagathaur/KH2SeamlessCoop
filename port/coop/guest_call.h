@@ -57,4 +57,6 @@ void postCall(Call call, std::function<void(const Env &, uint32_t)> done = {}, i
 // Called from the frame hook on the EE thread, with the hook's own address:
 // if a call is due it does not return (the hook runs again afterwards).
 void runPending(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t hookAddress, int channel = kField);
+// A job is part way (a call of its made, more steps to come). EE thread only.
+bool busy();
 } // namespace kh2guest

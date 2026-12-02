@@ -719,6 +719,38 @@ void startNumHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 constexpr uint32_t kCalcMotions = 0x001B99D0, kCalcList = 0x01D48DB0, kCalcNext = 0x8B8, kObjHolder = 0x570,
                    kObjState = 0x7F8;
 PS2Runtime::RecompiledFunction g_calcMotions = nullptr;
+// (KH2_UPDATE_LOG=1: which objects the game updates, FUN_001B9420(obj), and what its "may it be destroyed" says.)
+PS2Runtime::RecompiledFunction g_objUpdate = nullptr;
+std::map<uint32_t, int> g_updates; // EE thread
+void objUpdateHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == 0x001B9420u)
+    {
+        const uint32_t o = getRegU32(ctx, 4);
+        ++g_updates[o];
+        static int frames = 0;
+        uint32_t player;
+        std::memcpy(&player, rdram + kh2state::addr::PlayerPtr, 4);
+        if (o == player && ++frames % 300 == 0)
+        {
+            std::printf("[update] in 300 frames:");
+            for (uint32_t a = 0, x = 0, n = 0; n < 60; ++n)
+            {
+                std::memcpy(&x, rdram + (a ? ((a + 0x8B4) & 0x01FFFFFFu) : 0x01D48DA0u), 4);
+                if (!x)
+                    break;
+                a = x;
+                uint32_t f108 = 0;
+                std::memcpy(&f108, rdram + ((a + 0x108) & 0x01FFFFFFu), 4);
+                std::printf(" %08X:%d%s", a, g_updates[a], (f108 & 0x10000000u) ? "(going)" : "");
+            }
+            std::printf("\n");
+            std::fflush(stdout);
+            g_updates.clear();
+        }
+    }
+    kh2::callOriginal(g_objUpdate, rdram, ctx, runtime);
+}
 std::atomic<int64_t> g_lastWalkMs{0};
 int64_t wallMs()
 {
@@ -745,6 +777,43 @@ void calcMotionsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             int count = 0;
             for (uint32_t o = word(0x01D48DA0u); ok(o) && count < 512; o = word(o + 0x8B4))
                 objects[count++] = o;
+            // An object that is going is destroyed once its drawn matrices are
+            // let go (FUN_00198510: its model at +0x80 and its matrices at
+            // +0x8C both set: not yet). It is not drawn any more by then, and
+            // the game lets them go within a frame or two. On the host, in a
+            // fight, our own old player's (a drive or a revert) were not: the
+            // form change waits for the old player to be gone (FUN_001B65E0,
+            // FUN_001BA028), so it never ended: no commands, a lock-on that
+            // stayed. Why they stay is not known; held for half a second, they
+            // are let go here.
+            {
+                static std::map<uint32_t, std::pair<uint32_t, int>> going; // object -> (its +0x8C, walks seen)
+                if (going.size() > 64)
+                    going.clear();
+                for (int i = 0; i < count; ++i)
+                {
+                    const uint32_t o = objects[i];
+                    const uint32_t held = word(o + 0x8C);
+                    if (!(word(o + 0x108) & 0x10000000u) || !word(o + 0x80) || !held)
+                    {
+                        going.erase(o);
+                        continue;
+                    }
+                    std::pair<uint32_t, int> &g = going[o];
+                    if (g.first != held)
+                        g = {held, 0};
+                    if (++g.second < 60) // (the walk runs twice a frame)
+                        continue;
+                    const uint32_t zero = 0;
+                    std::memcpy(rdram + ((o + 0x8C) & 0x01FFFFFFu), &zero, 4);
+                    going.erase(o);
+                    const uint32_t rec = word(o + 0x8);
+                    std::printf("[puppets] %08X (entry %04X) is going and its drawn matrices (%08X) were still held after half a "
+                                "second: let go, so that it can be destroyed\n",
+                                o, ok(rec) ? word(rec) & 0xFFFF : 0, held);
+                    std::fflush(stdout);
+                }
+            }
             for (int i = 0; i < count && count < 512; ++i)
             {
                 const uint32_t holder = word(objects[i] + kObjHolder);
@@ -856,6 +925,21 @@ void buildMatrixHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             jobAt = at;
             kh2guest::runPending(rdram, ctx, runtime, kh2state::addr::ObjBuildMatrix); // may not return
+        }
+    }
+    if (g_objUpdate && ctx->pc == kh2state::addr::ObjBuildMatrix)
+    {
+        // (KH2_UPDATE_LOG: who works out the matrices of an object that is going)
+        const uint32_t o = getRegU32(ctx, 4);
+        uint32_t f108 = 0;
+        if (o >= 0x00100000u && o < 0x02000000u)
+            std::memcpy(&f108, rdram + ((o + 0x108) & 0x01FFFFFFu), 4);
+        static std::map<uint64_t, int> seen;
+        if ((f108 & 0x10000000u) && seen.size() < 64 && seen[(uint64_t(o) << 32) | getRegU32(ctx, 31)]++ == 0)
+        {
+            std::printf("[update] matrices of %08X, which is going, asked from %08X (s0 %08X s1 %08X)\n", o, getRegU32(ctx, 31),
+                        getRegU32(ctx, 16), getRegU32(ctx, 17));
+            std::fflush(stdout);
         }
     }
     stepFrozenMotion(rdram, ctx, runtime, getRegU32(ctx, 4));
@@ -1046,6 +1130,12 @@ bool install(PS2Runtime &runtime)
     g_boneMatrix = runtime.lookupFunction(kBoneMatrix);
     if (!g_boneMatrix || !runtime.replaceFunction(kBoneMatrix, &boneMatrixHook))
         g_boneMatrix = nullptr;
+    if (std::getenv("KH2_UPDATE_LOG"))
+    {
+        g_objUpdate = runtime.lookupFunction(0x001B9420u);
+        if (g_objUpdate)
+            runtime.replaceFunction(0x001B9420u, &objUpdateHook);
+    }
     g_listRemove = runtime.lookupFunction(kListRemove);
     if (!g_listRemove || !runtime.replaceFunction(kListRemove, &listRemoveHook))
     {
@@ -1496,12 +1586,15 @@ void setMotionGuards(const std::vector<std::pair<uint32_t, int32_t>> &objects, i
 
 void remove(uint32_t obj) { postLeave(obj); }
 
+std::atomic<uint32_t> g_leavingNow{0};
+uint32_t leavingNow() { return g_leavingNow.load(std::memory_order_relaxed); }
 void removeKeeping(uint32_t obj, std::vector<uint32_t> keep, std::function<bool(uint32_t)> gone)
 {
     auto before = std::make_shared<std::vector<uint32_t>>();
     kh2guest::post([obj, keep, before, gone](const kh2guest::Env &env, uint32_t, bool first) -> std::optional<kh2guest::Call> {
         if (!first)
         {
+            g_leavingNow.store(0, std::memory_order_relaxed);
             // Put back what the leave cleared (a player-class object's leave
             // clears the game's player pointers, also when they are not it).
             for (size_t i = 0; i < keep.size() && i < before->size(); ++i)
@@ -1535,6 +1628,12 @@ void removeKeeping(uint32_t obj, std::vector<uint32_t> keep, std::function<bool(
             uint32_t v = 0;
             std::memcpy(&v, env.host(a), 4);
             before->push_back(v);
+        }
+        g_leavingNow.store(obj, std::memory_order_relaxed);
+        if (std::getenv("KH2_LEAVE_LOG"))
+        {
+            std::printf("[puppets] leave of %08X: vtable %08X, its leave %08X\n", obj, vt, fn);
+            std::fflush(stdout);
         }
         return kh2guest::Call{fn, {obj}, {}};
     });

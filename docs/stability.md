@@ -107,6 +107,21 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   Seen once here before the change (all of kPlayerRefs at 0); not caught
   again after it: the avatar's remake did not come in two more tries.
 
+- The host could do nothing but turn the camera after a drive or a revert
+  in a fight (a lock-on that stayed, no commands): the form change waits
+  for the old player object to be gone (FUN_001B65E0 goes round on
+  FUN_001BA028), and an object that is going is only destroyed once its
+  drawn matrices (+0x8C, with its model at +0x80) are let go
+  (FUN_00198510). On the host, in a fight, the old base-look player's
+  stayed set for good. Why is not known (on a client they go within a
+  frame or two). Held for half a second on a going object, they are now
+  let go (puppets.cpp calcMotionsHook, "were still held" in the log).
+  Likely the same thing as a Heartless left at 0 HP with the lock-on on it.
+- An avatar our removal makes leave is known by the removal itself
+  (kh2puppets::leavingNow), not only by a 5 s window after it was asked;
+  and a player object that is neither ours nor a known avatar being torn
+  down as the player is logged. KH2_LEAVE_LOG / KH2_UPDATE_LOG: traces.
+
 Known: a freeze (picture still, music on) at the start of the Hollow Bastion
 Dusk fight as another player drove, not caught by the three cases above and
 not reproduced here. `[stall]` lines in the log (puppets.cpp watchStall) say

@@ -78,6 +78,8 @@ void postMotion(uint32_t obj, uint32_t id, float blend = 4.0f);
 // back (a player-class object's leave clears the game's player pointers).
 // `gone` (if any) is asked first: true, and it is left alone (already torn down).
 void removeKeeping(uint32_t obj, std::vector<uint32_t> keep, std::function<bool(uint32_t)> gone = {});
+// The object whose leave removeKeeping's job is making right now (0: none). EE thread.
+uint32_t leavingNow();
 void remove(uint32_t obj);
 // Make an object of `entryId` at `pos` facing `yaw` (a guest job, like a
 // room's spawn list entry: placeholders such as FRIEND_1 (0x237) become the

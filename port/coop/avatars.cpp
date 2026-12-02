@@ -177,16 +177,50 @@ bool unlinkPlayer(uint8_t *rdram, uint32_t obj)
 void teardownHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t obj = getRegU32(ctx, 4);
+    if (std::getenv("KH2_LEAVE_LOG"))
+    {
+        uint32_t w[4] = {}, fl[2] = {}, st = 0;
+        if (obj >= 0x00100000u && obj < 0x02000000u)
+        {
+            std::memcpy(w, rdram + ((obj + 0x80) & 0x01FFFFFFu), 16);
+            std::memcpy(fl, rdram + ((obj + 0x108) & 0x01FFFFFFu), 8);
+            std::memcpy(&st, rdram + ((obj + 0x7F8) & 0x01FFFFFFu), 4);
+        }
+        std::printf("[avatars] the player teardown: object %08X pc %08X ra %08X (leaving now %08X, ours %08X) +80 %08X +8c %08X "
+                    "flags %08X %08X state %08X\n",
+                    obj, ctx->pc, getRegU32(ctx, 31), kh2puppets::leavingNow(), g_ourPlayerShared.load(), w[0], w[3], fl[0],
+                    fl[1], st);
+        std::fflush(stdout);
+    }
     bool avatar = false;
     for (const auto &a : g_avatarObjs)
         avatar = avatar || (obj && a.load(std::memory_order_relaxed) == obj);
     for (int i = 0; i < 4; ++i)
         avatar = avatar || (obj && g_leaving[i].load() == obj && nowMs() - g_leavingAt[i].load() < 5000);
+    // (And the one our removal job is making leave this very call, however
+    // long ago it was asked: asked more than those 5 s before its job ran,
+    // an avatar was torn down as THE player. That clears every player
+    // pointer and the player's camera and lock-on state: ours. Our own
+    // character was gone, or could do nothing but turn the camera.)
+    const bool known = avatar;
+    avatar = avatar || (obj && kh2puppets::leavingNow() == obj);
+    if (avatar && !known)
+    {
+        std::printf("[avatars] %08X leaves by our removal, asked a while ago: an avatar still\n", obj);
+        std::fflush(stdout);
+    }
     // (Never our own player: a new object at an avatar's old address is not
     // the avatar. Our drive tearing down our player that way skipped its
     // own teardown, and our form player's motion called through nothing.)
     if (obj && obj == g_ourPlayerShared.load(std::memory_order_relaxed))
         avatar = false;
+    if (!avatar && ctx->pc == kPlayerTeardown && obj && obj != g_ourPlayerShared.load(std::memory_order_relaxed))
+    {
+        std::printf("[avatars] a player object that is neither ours (%08X) nor a known avatar is torn down as the player: "
+                    "%08X (from %08X)\n",
+                    g_ourPlayerShared.load(std::memory_order_relaxed), obj, getRegU32(ctx, 31));
+        std::fflush(stdout);
+    }
     if (avatar && ctx->pc == kPlayerTeardown)
     {
         {

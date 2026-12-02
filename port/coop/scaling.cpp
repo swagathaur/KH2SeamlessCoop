@@ -9,6 +9,7 @@
 #include <map>
 
 #include "game_state.h"
+#include "hits.h"
 #include "hle_call.h"
 #include "ps2_runtime.h"
 
@@ -57,6 +58,22 @@ float damageFactor()
 void takeHpHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const uint32_t obj = getRegU32(ctx, 4), dmg = getRegU32(ctx, 5);
+    // Another player's avatar loses no HP here: its HP is its player's own
+    // game's, shown here. An enemy of ours that went for the avatar (they go
+    // for every player alike now) took its last HP here first: the avatar,
+    // a player to the game, died, and this game got a Game Over of its own.
+    if (inRam(dmg) && kh2hits::isProtectedTarget(obj) && rd<int32_t>(rdram, dmg + kDmgAmount) > 0)
+    {
+        wr<int32_t>(rdram, dmg + kDmgAmount, 0);
+        static int told = 0;
+        if (told++ < 10)
+        {
+            std::printf("[scale] a hit on the avatar %08X takes no HP here (its player's game deals it)\n", obj);
+            std::fflush(stdout);
+        }
+        kh2::callOriginal(g_takeHp, rdram, ctx, runtime);
+        return;
+    }
     const float f = damageFactor();
     if (f != 1.0f && inRam(dmg) && !(rd<uint32_t>(rdram, dmg + kDmgFlags) & kFlagHpTaken))
     {

@@ -396,11 +396,22 @@ void cacheFreeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 if (!avatars)
                     continue;
                 bool uses = false;
+                uint32_t usedAt = 0, usedValue = 0;
                 for (uint32_t off = 0; off < 0xE00 && !uses; off += 4)
                 {
                     uint32_t v = 0;
                     std::memcpy(&v, rdram + ((a.address + off) & 0x01FFFFFFu), 4);
-                    uses = v >= data && v < data + size;
+                    // (A pointer: aligned. The Keyblade's +0xDD8 holds flag
+                    // bytes, 0x01000101, which is "in" any file that lies
+                    // across that address: a townsperson's model going as a
+                    // fight began had the avatar made again, whose making
+                    // let the model go again, on and on.)
+                    uses = (v & 3) == 0 && v >= data && v < data + size;
+                    if (uses)
+                    {
+                        usedAt = off;
+                        usedValue = v;
+                    }
                 }
                 if (!uses)
                     continue;
@@ -414,6 +425,8 @@ void cacheFreeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 std::memcpy(name, rdram + header + 4, 36);
                 std::printf("[avatars] %s goes, and avatar %08X's Keyblade %08X uses it: the avatar is made again\n",
                             name, owner, a.address);
+                std::printf("[avatars]   (entry %04X; its +%03X is %08X, in the file's %08X+%X; from %08X)\n",
+                            unsigned(a.entryId), usedAt, usedValue, data, size, getRegU32(ctx, 31));
                 std::fflush(stdout);
             }
     }

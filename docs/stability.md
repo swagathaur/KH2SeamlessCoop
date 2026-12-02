@@ -64,6 +64,22 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   record of it the game's way (FUN_00199890) as soon as the host has it,
   far away or in a scene; and an enemy only a client has is asked of the
   host (SpawnRequest) instead of being taken away.
+- Enemies only knew the host's player. Each enemy keeps "its player"
+  twice: a target of its own (object +0x9F4, set as it is made) and the
+  object its script got from the "player" trap as it started, kept in the
+  script's VM for good. On the host both are kept on the nearest player,
+  ours or another player's avatar (enemies.cpp, aimAtNearest and the
+  script traps around it), and the scripts' off-screen test answers "on
+  screen" while others are in the room. A hit on an avatar takes no HP in
+  this game (it died here as a player otherwise: a Game Over on the host).
+- An avatar was made again, over and over, when a townsperson's model was
+  let go as a fight began: its Keyblade's flag bytes (0x01000101) passed
+  for a pointer into that file.
+
+Known: Dusks (M_EX990) that appear next to a client with the host far away
+mostly go back to sleep, leave and are made again, about once a second,
+until the host comes near. Something else in their script still depends on
+the host; KH2_TRAP_LOG=<serial> traces a script's traps for the search.
 
 ## Not covered
 

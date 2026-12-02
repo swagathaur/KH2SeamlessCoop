@@ -70,6 +70,7 @@ void setBlockedAttackers(std::vector<uint32_t> objects);
 bool isBlockedAttacker(uint32_t object);
 // Objects nothing here may hit (avatars.h: their own game takes their hits).
 void setProtectedTargets(std::vector<uint32_t> objects);
+bool isProtectedTarget(uint32_t object);
 
 std::vector<uint8_t> encode(uint8_t world, uint8_t room, int16_t serial, uint16_t entry, const Hit &hit);
 bool decode(const std::vector<uint8_t> &data, uint8_t &world, uint8_t &room, int16_t &serial, uint16_t &entry,

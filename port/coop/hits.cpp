@@ -217,6 +217,15 @@ bool isBlockedAttacker(uint32_t object)
     return false;
 }
 
+bool isProtectedTarget(uint32_t object)
+{
+    std::lock_guard<std::mutex> lock(g_blockedMutex);
+    for (uint32_t b : g_protected)
+        if (b && b == object)
+            return true;
+    return false;
+}
+
 void setProtectedTargets(std::vector<uint32_t> objects)
 {
     std::lock_guard<std::mutex> lock(g_blockedMutex);

@@ -15,6 +15,7 @@
 #include <mutex>
 #include <random>
 #include <set>
+#include <utility>
 
 #include "game_state.h"
 #include "formcache.h"
@@ -222,6 +223,7 @@ void makeNative(int16_t serial, uint16_t entry, const float pos[3], uint16_t roo
 // Host: where the other players in our room are (coop.cpp, every tick).
 std::mutex g_othersMutex;
 std::vector<std::array<float, 3>> g_others;
+std::vector<uint32_t> g_otherObjects; // their avatars here (0: none), as g_others
 std::atomic<bool> g_anyOthers{false};
 // A spawn group's areas ask "is the player in here?" each frame
 // (FUN_0019A048: the area's method at vtable +8, (area, place), one of the
@@ -279,6 +281,328 @@ void areaTest0(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTes
 void areaTest1(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(1, rdram, ctx, runtime); }
 void areaTest2(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { areaTest(2, rdram, ctx, runtime); }
 
+// Whom an enemy goes for. Each enemy keeps "its player" as a target of its
+// own (YS::TARGET at +0x9F4: the object at +0, the search kind at +0xC),
+// set once as it is made (FUN_001D7E00: search kind 2, the game's player,
+// ours) and asked about by its script ever after: how far, which way,
+// whether to wake up, whom to hit. On the host that target is kept on the
+// player nearest to the enemy, ours or another player's avatar: all players
+// are the same to an enemy. It changes over only for one clearly nearer
+// (three quarters of the way), so two players side by side do not have it
+// turning back and forth.
+constexpr uint32_t kObjOwnTarget = 0x9F4;
+// And its script's own idea of "the player": a script asks once, as it
+// starts (the trap at 0x00171068: v[0] = YS::OBJ::GetPlayer()), and keeps
+// the object in a variable of its VM for good (M_EX990: a handle at VM
+// +0xA0); how far the player is, whether to wake up and whom to chase all
+// come from that. The VM (in s2 while a trap runs) has its object at +0x10.
+// On the host the answer is the player nearest to the asking enemy, and the
+// VM's copies of it are kept on the enemy's target as that changes.
+constexpr uint32_t kTrapGetPlayer = 0x00171068u, kVmOwner = 0x10, kVmVars = 0x400;
+PS2Runtime::RecompiledFunction g_trapGetPlayer = nullptr;
+struct ScriptOf
+{
+    uint32_t vm = 0;
+    uint32_t given = 0; // the player object its script holds now
+};
+std::mutex g_scriptsMutex;
+std::map<uint32_t, ScriptOf> g_scripts; // by enemy object
+// The player nearest to `at`: ours, or another's avatar here.
+uint32_t nearestPlayer(const uint8_t *rdram, const float at[3], uint32_t ours)
+{
+    float own[3];
+    std::memcpy(own, rdram + ((ours + kh2state::addr::ObjPos) & 0x01FFFFFFu), 12);
+    const auto dist2 = [&](const float p[3]) {
+        const float x = at[0] - p[0], y = at[1] - p[1], z = at[2] - p[2];
+        return x * x + y * y + z * z;
+    };
+    uint32_t best = ours;
+    float bestD = dist2(own);
+    std::lock_guard<std::mutex> lock(g_othersMutex);
+    for (size_t i = 0; i < g_others.size() && i < g_otherObjects.size(); ++i)
+    {
+        const float d = dist2(g_others[i].data());
+        if (g_otherObjects[i] && d < bestD)
+        {
+            bestD = d;
+            best = g_otherObjects[i];
+        }
+    }
+    return best;
+}
+// The player an enemy's script was given (0: none on record, or ours).
+uint32_t givenTo(uint32_t owner)
+{
+    std::lock_guard<std::mutex> lock(g_scriptsMutex);
+    auto it = g_scripts.find(owner);
+    return it == g_scripts.end() ? 0 : it->second.given;
+}
+// A script looks for its target again as it goes (the search trap
+// 0x001745A0: v[0] the target, v[1] -> {.., the searcher}, v[2] the kind;
+// and 0x0018F140, "my target", which searches anew when it has none): kinds
+// 0-2 find the game's player, ours. An enemy whose script holds another
+// player gets that one as its target here too, at once (the search is
+// followed by "how far is my target", and the tick's correction came too
+// late for it: a Dusk woke, found its target far off and went to sleep).
+constexpr uint32_t kTrapTargetSearch = 0x001745A0u, kTrapOwnTarget = 0x0018F140u;
+PS2Runtime::RecompiledFunction g_trapTargetSearch = nullptr, g_trapOwnTarget = nullptr;
+void keepTarget(uint8_t *rdram, uint32_t owner, uint32_t target)
+{
+    if (!inRam(owner) || !inRam(target) || !g_anyOthers.load(std::memory_order_relaxed))
+        return;
+    const uint32_t given = givenTo(owner);
+    const uint32_t ours = rd<uint32_t>(rdram, kh2state::addr::PlayerPtr);
+    if (!given || given == ours || rd<uint32_t>(rdram, target) != ours || rd<uint32_t>(rdram, target + 0xC) > 2)
+        return;
+    for (const kh2state::ActorInfo &a : kh2state::actors(rdram))
+        if (a.address == given)
+        {
+            wr<uint32_t>(rdram, target, given);
+            return;
+        }
+}
+void trapTargetSearchHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t v = getRegU32(ctx, 4);
+    const bool entry = ctx->pc == kTrapTargetSearch && inRam(v);
+    const uint32_t target = entry ? rd<uint32_t>(rdram, v) : 0;
+    const uint32_t ref = entry ? rd<uint32_t>(rdram, v + 4) : 0;
+    const uint32_t owner = inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0;
+    const uint32_t ra = getRegU32(ctx, 31);
+    kh2::callOriginal(g_trapTargetSearch, rdram, ctx, runtime);
+    if (entry && ctx->pc == ra)
+        keepTarget(rdram, owner, target);
+}
+void trapOwnTargetHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t v = getRegU32(ctx, 4);
+    const bool entry = ctx->pc == kTrapOwnTarget && inRam(v);
+    const uint32_t ref = entry ? rd<uint32_t>(rdram, v) : 0;
+    const uint32_t owner = inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0;
+    const uint32_t ra = getRegU32(ctx, 31);
+    kh2::callOriginal(g_trapOwnTarget, rdram, ctx, runtime);
+    if (entry && ctx->pc == ra && inRam(owner))
+        keepTarget(rdram, owner, owner + kObjOwnTarget);
+}
+// Which VM is an enemy's: learned from a trap every script calls with its
+// own handle (v[0] -> {.., object}) all the time, "push an action"
+// (0x00171D28), the VM being in s2 then. New to us, its copies of "the
+// player" are put on the player nearest to it at once (the tick keeps them
+// there, aimAtNearest).
+constexpr uint32_t kTrapActPush = 0x00171D28u;
+PS2Runtime::RecompiledFunction g_trapActPush = nullptr;
+// The VM's memory: from its block's start (VM +0x10) to its variables' end.
+void pointScript(uint8_t *rdram, ScriptOf &sc, uint32_t want)
+{
+    if (!inRam(sc.vm))
+        return;
+    // (Every pass, not only when the choice changes: the script may ask for
+    // "the player" after we first looked, and has ours then.)
+    const uint32_t ours = rd<uint32_t>(rdram, kh2state::addr::PlayerPtr);
+    uint32_t from = rd<uint32_t>(rdram, sc.vm + kVmOwner);
+    if (!inRam(from) || from > sc.vm || sc.vm - from > 0x4000)
+        from = sc.vm;
+    for (uint32_t a = from; a < sc.vm + kVmVars; a += 4)
+    {
+        const uint32_t w = rd<uint32_t>(rdram, a);
+        if (w != want && (w == sc.given || (inRam(ours) && w == ours)))
+            wr<uint32_t>(rdram, a, want);
+    }
+    sc.given = want;
+}
+void trapActPushHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t v = getRegU32(ctx, 4), vm = getRegU32(ctx, 18);
+    if (ctx->pc == kTrapActPush && inRam(v) && inRam(vm) && g_anyOthers.load(std::memory_order_relaxed))
+    {
+        const uint32_t ref = rd<uint32_t>(rdram, v);
+        const uint32_t owner = inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0;
+        const uint32_t ours = rd<uint32_t>(rdram, kh2state::addr::PlayerPtr);
+        if (inRam(owner) && inRam(ours) && owner != ours && inRam(rd<uint32_t>(rdram, owner + kObjSpawnRecord)) &&
+            rd<uint32_t>(rdram, owner + kObjOwnTarget + 0x14) == owner)
+        {
+            bool fresh = false;
+            {
+                std::lock_guard<std::mutex> lock(g_scriptsMutex);
+                auto it = g_scripts.find(owner);
+                fresh = it == g_scripts.end() || it->second.vm != vm;
+            }
+            if (fresh)
+            {
+                float at[3];
+                std::memcpy(at, rdram + ((owner + kh2state::addr::ObjPos) & 0x01FFFFFFu), 12);
+                uint32_t want = nearestPlayer(rdram, at, ours);
+                bool live = want == ours;
+                for (const kh2state::ActorInfo &a : kh2state::actors(rdram))
+                    live = live || a.address == want;
+                if (!live)
+                    want = ours;
+                std::lock_guard<std::mutex> lock(g_scriptsMutex);
+                if (g_scripts.size() > 256)
+                    g_scripts.clear();
+                ScriptOf &sc = g_scripts[owner];
+                sc = ScriptOf{vm, ours};
+                pointScript(rdram, sc, want);
+                if (want != ours && rd<uint32_t>(rdram, owner + kObjOwnTarget) == ours)
+                    wr<uint32_t>(rdram, owner + kObjOwnTarget, want);
+                static int told = 0;
+                if (want != ours && told++ < 20)
+                {
+                    std::printf("[enemies] %08X's script: \"the player\" is another player (the nearest as it started)\n", owner);
+                    std::fflush(stdout);
+                }
+            }
+        }
+    }
+    kh2::callOriginal(g_trapActPush, rdram, ctx, runtime);
+}
+
+void aimAtNearest(uint8_t *rdram, const std::vector<Local> &enemies)
+{
+    const uint32_t ours = rd<uint32_t>(rdram, kh2state::addr::PlayerPtr);
+    if (!inRam(ours))
+        return;
+    static bool wasAiming = false;
+    if (!g_anyOthers.load(std::memory_order_relaxed) && !wasAiming)
+        return;
+    wasAiming = g_anyOthers.load(std::memory_order_relaxed); // (one more pass when the others go: all back on ours)
+    std::vector<std::array<float, 3>> places;
+    std::vector<uint32_t> objects;
+    {
+        std::lock_guard<std::mutex> lock(g_othersMutex);
+        places = g_others;
+        objects = g_otherObjects;
+    }
+    // (Only avatars that are objects here now.)
+    const std::vector<kh2state::ActorInfo> actors = kh2state::actors(rdram);
+    const auto live = [&](uint32_t o) {
+        for (const kh2state::ActorInfo &a : actors)
+            if (a.address == o)
+                return true;
+        return false;
+    };
+    float own[3];
+    std::memcpy(own, rdram + ((ours + kh2state::addr::ObjPos) & 0x01FFFFFFu), 12);
+    const int32_t ownHp = inRam(rd<uint32_t>(rdram, ours + kObjSheet)) ? rd<int32_t>(rdram, rd<uint32_t>(rdram, ours + kObjSheet)) : 1;
+    for (const Local &e : enemies)
+    {
+        const uint32_t target = e.object + kObjOwnTarget;
+        const uint32_t now = rd<uint32_t>(rdram, target);
+        bool aPlayer = now == ours;
+        for (uint32_t o : objects)
+            aPlayer = aPlayer || (o && now == o);
+        // (Its own target (owner at +0x14), on a player: not another the
+        // game gave it, a decoy or a partner. One left on an avatar that is
+        // gone is put right too.)
+        if (rd<uint32_t>(rdram, target + 0x14) != e.object || rd<uint32_t>(rdram, target + 0xC) > 2)
+            continue;
+        if (!aPlayer && live(now))
+            continue;
+        const auto dist = [&](const float p[3]) {
+            const float x = e.pos[0] - p[0], y = e.pos[1] - p[1], z = e.pos[2] - p[2];
+            return std::sqrt(x * x + y * y + z * z);
+        };
+        uint32_t best = ours;
+        float bestDist = ownHp > 0 ? dist(own) : 1e9f, nowDist = now == ours ? bestDist : 1e9f;
+        for (size_t i = 0; i < places.size() && i < objects.size(); ++i)
+        {
+            if (!objects[i] || !live(objects[i]))
+                continue;
+            const float d = dist(places[i].data());
+            if (objects[i] == now)
+                nowDist = d;
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = objects[i];
+            }
+        }
+        // Its script's copies of "the player" go where its target is.
+        const auto script = [&](uint32_t want) {
+            std::lock_guard<std::mutex> lock(g_scriptsMutex);
+            auto it = g_scripts.find(e.object);
+            if (it != g_scripts.end())
+                pointScript(rdram, it->second, want);
+        };
+        if (!(best != now && (nowDist >= 1e8f || bestDist < nowDist * 0.75f)))
+            script(now ? now : ours);
+        if (best != now && (nowDist >= 1e8f || bestDist < nowDist * 0.75f))
+        {
+            wr<uint32_t>(rdram, target, best);
+            script(best);
+            static int told = 0;
+            if (told++ < 40)
+            {
+                std::printf("[enemies] %04X #%d goes for %s now (%.0f away; the other %.0f)\n", e.entry, e.serial,
+                            best == ours ? "our player" : "another player", bestDist, nowDist);
+                std::fflush(stdout);
+            }
+        }
+    }
+}
+
+int g_traceSerial = -1; // (KH2_TRAP_LOG)
+// "Am I off the screen?" (the scripts' trap FUN_001737B8(v): v[0] ->
+// {.., object}, answered into v[0] and v0 by YS::OBJ::is_culling, a test
+// against the camera's view). A Dusk off the screen right after it appears
+// stands still, cannot be hit and soon leaves. The screen is the host's
+// alone. On the host, with other players in the room, an enemy is never off
+// the screen: someone may be looking at it, and one that slept and left on
+// the host was gone for whoever stood next to it.
+constexpr uint32_t kTrapIsCulling = 0x001737B8u;
+PS2Runtime::RecompiledFunction g_trapIsCulling = nullptr;
+void trapIsCullingHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t v = getRegU32(ctx, 4);
+    const bool entry = ctx->pc == kTrapIsCulling;
+    const uint32_t ref = entry && inRam(v) ? rd<uint32_t>(rdram, v) : 0;
+    const uint32_t obj = inRam(ref) ? rd<uint32_t>(rdram, ref + 4) : 0;
+    // (Answered here, without the game's test: v[0] and v0, and back.)
+    if (entry && inRam(obj) && g_anyOthers.load(std::memory_order_relaxed) &&
+        inRam(rd<uint32_t>(rdram, obj + kObjSpawnRecord)))
+    {
+        wr<uint32_t>(rdram, v, 0);
+        setReturnU32(ctx, 0);
+        ctx->pc = getRegU32(ctx, 31);
+        return;
+    }
+    kh2::callOriginal(g_trapIsCulling, rdram, ctx, runtime);
+    if (entry && inRam(obj) && inRam(rd<uint32_t>(rdram, obj + kObjSpawnRecord)) &&
+        rd<int16_t>(rdram, rd<uint32_t>(rdram, obj + kObjSpawnRecord) + kRecordSerial) == g_traceSerial)
+    {
+        static uint32_t last = 0xFFFFFFFFu;
+        if (last != rd<uint32_t>(rdram, v))
+        {
+            last = rd<uint32_t>(rdram, v);
+            std::printf("[trap] is_culling -> %u (returned %d)\n", last, int(ctx->pc == getRegU32(ctx, 31)));
+            std::fflush(stdout);
+        }
+    }
+    if (!entry || !inRam(obj) || !g_anyOthers.load(std::memory_order_relaxed) || ctx->pc != getRegU32(ctx, 31) ||
+        rd<uint32_t>(rdram, v) == 0 || !inRam(rd<uint32_t>(rdram, obj + kObjSpawnRecord)))
+    {
+        if (g_traceSerial >= 0 && entry && rd<uint32_t>(rdram, v) != 0)
+        {
+            static int n = 0;
+            if (n++ < 20)
+                std::printf("[trap] is_culling of %08X left at 1: others %d returned %d record %08X\n", obj,
+                            int(g_anyOthers.load()), int(ctx->pc == getRegU32(ctx, 31)),
+                            inRam(obj) ? rd<uint32_t>(rdram, obj + kObjSpawnRecord) : 0);
+            std::fflush(stdout);
+        }
+        return;
+    }
+    wr<uint32_t>(rdram, v, 0);
+    setReturnU32(ctx, 0);
+    if (g_traceSerial >= 0)
+    {
+        static int n = 0;
+        if (n++ < 20)
+            std::printf("[trap] is_culling of %08X answered 0 (v %08X)\n", obj, v);
+        std::fflush(stdout);
+    }
+}
+
 // An enemy's script fades it out and takes it away when the player is not
 // around (the script's fade-out trap, FUN_00171E00(v): v[0] -> {.., object};
 // a Dusk nobody comes near gives up within a second). The script only knows
@@ -335,6 +659,66 @@ void trapFadeOutHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         }
     }
     kh2::callOriginal(g_trapFadeOut, rdram, ctx, runtime);
+}
+
+// Diagnostics (KH2_TRAP_LOG=<serial>): what the script traps below answer
+// for the enemy of that serial, each time an answer changes.
+constexpr uint32_t kTracedTraps[] = {0x00171068u, 0x00171930u, 0x00172EE8u, 0x00172F00u, 0x00171CE8u, 0x00171D50u, 0x00171DA0u, 0x00171150u, 0x001711B0u, 0x001711E0u, 0x00171210u, 0x00171258u, 0x00171268u, 0x001712B0u, 0x00172F50u, 0x00172440u, 0x00174758u, 0x00173258u, 0x00172158u, 0x001737E8u, 0x00173878u, 0x00171180u, 0x00173918u, 0x001739B8u, 0x00173A20u, 0x00173A40u, 0x00173AD0u, 0x00173AE8u, 0x00173BF8u, 0x00173E10u, 0x00173E38u, 0x00170F58u, 0x00173F08u, 0x00174138u, 0x00174168u, 0x00174518u, 0x00174558u, 0x001746F8u, 0x00171D08u, 0x001745C8u, 0x001745F8u, 0x00171418u, 0x00172488u, 0x001722E8u, 0x001748F8u, 0x00171518u, 0x00174970u, 0x001725A0u, 0x0018F328u, 0x0018FDB0u, 0x0016DD28u, 0x0016DDA8u, 0x0016DE08u, 0x0018F200u, 0x0016D3C8u, 0x0016D2D0u, 0x0016D588u, 0x0016D340u, 0x0016D558u, 0x0016D5D0u, 0x0016D700u, 0x0016D450u, 0x0016E558u, 0x0016DC80u, 0x0016D2A0u};
+constexpr size_t kTracedCount = sizeof(kTracedTraps) / sizeof(kTracedTraps[0]);
+PS2Runtime::RecompiledFunction g_tracedOrig[kTracedCount] = {};
+void traceTrap(size_t n, uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t v = getRegU32(ctx, 4);
+    const bool entry = ctx->pc == kTracedTraps[n];
+    uint32_t w0 = 0, w1 = 0, obj = 0;
+    if (entry && inRam(v))
+    {
+        w0 = rd<uint32_t>(rdram, v);
+        w1 = rd<uint32_t>(rdram, v + 4);
+        obj = inRam(w0) ? rd<uint32_t>(rdram, w0 + 4) : 0;
+    }
+    if (entry && inRam(obj) && obj == rd<uint32_t>(rdram, kh2state::addr::PlayerPtr))
+    {
+        // (A trap asked about our player: through which handle, by which VM.)
+        static std::set<uint64_t> seen;
+        const uint32_t vm = getRegU32(ctx, 18);
+        if (seen.size() < 60 && seen.insert(uint64_t(kTracedTraps[n]) << 32 | w0).second)
+        {
+            std::printf("[trap] %08X asked of our player through %08X (vm %08X: %08X %08X %08X %08X %08X %08X)\n",
+                        kTracedTraps[n], w0, vm, inRam(vm) ? rd<uint32_t>(rdram, vm) : 0,
+                        inRam(vm) ? rd<uint32_t>(rdram, vm + 4) : 0, inRam(vm) ? rd<uint32_t>(rdram, vm + 8) : 0,
+                        inRam(vm) ? rd<uint32_t>(rdram, vm + 0xC) : 0, inRam(vm) ? rd<uint32_t>(rdram, vm + 0x10) : 0,
+                        inRam(vm) ? rd<uint32_t>(rdram, vm + 0x14) : 0);
+            std::fflush(stdout);
+        }
+    }
+    kh2::callOriginal(g_tracedOrig[n], rdram, ctx, runtime);
+    if (!entry || !inRam(obj))
+        return;
+    const uint32_t rec = rd<uint32_t>(rdram, obj + kObjSpawnRecord);
+    if (!inRam(rec) || rd<int16_t>(rdram, rec + kRecordSerial) != g_traceSerial || (rd<uint32_t>(rdram, rec) & 0xFFFF) > 0x2000)
+        return;
+    static std::map<uint64_t, uint32_t> last;
+    const uint32_t r = rd<uint32_t>(rdram, v);
+    auto it = last.find(uint64_t(n) << 32 | w1);
+    if (it != last.end() && it->second == r)
+        return;
+    if (last.size() > 4000)
+        return;
+    last[uint64_t(n) << 32 | w1] = r;
+    std::printf("[trap] %08X(%08X) -> %08X (%g)\n", kTracedTraps[n], w1, r, double(rd<float>(rdram, v)));
+    std::fflush(stdout);
+}
+template <size_t N> void tracedShim(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime) { traceTrap(N, rdram, ctx, runtime); }
+template <size_t... I> void installTraces(PS2Runtime &runtime, std::index_sequence<I...>)
+{
+    static const PS2Runtime::RecompiledFunction shims[] = {&tracedShim<I>...};
+    for (size_t n = 0; n < kTracedCount; ++n)
+    {
+        g_tracedOrig[n] = runtime.lookupFunction(kTracedTraps[n]);
+        if (g_tracedOrig[n])
+            runtime.replaceFunction(kTracedTraps[n], shims[n]);
+    }
 }
 
 // Diagnostics (KH2_FADE_LOG=1): who starts a fade (FUN_001AD990(fade, ...)).
@@ -713,11 +1097,37 @@ bool install(PS2Runtime &runtime)
             }
         }
     }
-    g_trapFadeOut = runtime.lookupFunction(kTrapFadeOut);
-    if (!g_trapFadeOut || !runtime.replaceFunction(kTrapFadeOut, &trapFadeOutHook))
+    g_trapActPush = runtime.lookupFunction(kTrapActPush);
+    if (!g_trapActPush || !runtime.replaceFunction(kTrapActPush, &trapActPushHook))
     {
-        std::fprintf(stderr, "[enemies] could not hook the script's fade-out (0x%08X)\n", kTrapFadeOut);
-        g_trapFadeOut = nullptr;
+        std::fprintf(stderr, "[enemies] could not hook the scripts' action push (0x%08X)\n", kTrapActPush);
+        g_trapActPush = nullptr;
+    }
+    g_trapTargetSearch = runtime.lookupFunction(kTrapTargetSearch);
+    if (!g_trapTargetSearch || !runtime.replaceFunction(kTrapTargetSearch, &trapTargetSearchHook))
+        g_trapTargetSearch = nullptr;
+    g_trapOwnTarget = runtime.lookupFunction(kTrapOwnTarget);
+    if (!g_trapOwnTarget || !runtime.replaceFunction(kTrapOwnTarget, &trapOwnTargetHook))
+        g_trapOwnTarget = nullptr;
+    g_trapIsCulling = runtime.lookupFunction(kTrapIsCulling);
+    if (!g_trapIsCulling || !runtime.replaceFunction(kTrapIsCulling, &trapIsCullingHook))
+    {
+        std::fprintf(stderr, "[enemies] could not hook the scripts' off-screen test (0x%08X)\n", kTrapIsCulling);
+        g_trapIsCulling = nullptr;
+    }
+    // (KH2_KEEP_FADING=1: the stopgap from before the off-screen answer
+    // above. Left out by default: an enemy kept from leaving stayed in its
+    // script's "gone" state, standing there asleep for good.)
+    if (const char *e = std::getenv("KH2_KEEP_FADING"); e && *e == '1')
+    {
+        g_trapFadeOut = runtime.lookupFunction(kTrapFadeOut);
+        if (!g_trapFadeOut || !runtime.replaceFunction(kTrapFadeOut, &trapFadeOutHook))
+            g_trapFadeOut = nullptr;
+    }
+    if (const char *e = std::getenv("KH2_TRAP_LOG"); e && *e)
+    {
+        g_traceSerial = std::atoi(e);
+        installTraces(runtime, std::make_index_sequence<kTracedCount>());
     }
     if (const char *e = std::getenv("KH2_FADE_LOG"); e && *e == '1')
     {
@@ -779,7 +1189,9 @@ kh2net::EnemyStates snapshot(const uint8_t *rdram, uint8_t world, uint8_t room, 
             g_hostHad.clear();
         }
     }
-    for (const Local &e : scan(rdram))
+    const std::vector<Local> all = scan(rdram);
+    aimAtNearest(const_cast<uint8_t *>(rdram), all);
+    for (const Local &e : all)
     {
         {
             std::lock_guard<std::mutex> lock(g_mutex);
@@ -1495,13 +1907,14 @@ void thawAfterSession(uint8_t *rdram)
     }
     g_thaw.clear();
 }
-void setOtherPlayers(const std::vector<std::array<float, 3>> &places)
+void setOtherPlayers(const std::vector<std::array<float, 3>> &places, const std::vector<uint32_t> &avatars)
 {
     std::lock_guard<std::mutex> lock(g_othersMutex);
     g_others = places;
+    g_otherObjects = avatars;
+    g_otherObjects.resize(places.size(), 0);
     g_anyOthers = !places.empty();
 }
-
 std::vector<Request> takeRequests()
 {
     std::lock_guard<std::mutex> lock(g_mutex);

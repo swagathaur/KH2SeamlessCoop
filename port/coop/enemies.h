@@ -64,8 +64,10 @@ void noteClientHit(int16_t serial, bool skipsRules, bool finisher);
 
 // Host: where the other players in our room are. Our game's spawn triggers
 // take any of them for the player: whoever walks in sets the spawn off, and
-// our game makes the enemies (enemies.cpp, areaTest).
-void setOtherPlayers(const std::vector<std::array<float, 3>> &places);
+// our game makes the enemies (enemies.cpp, areaTest). With their avatars'
+// objects here (0: none), an enemy's target search answers with the nearest
+// player, ours or one of them (targetSearchHook).
+void setOtherPlayers(const std::vector<std::array<float, 3>> &places, const std::vector<uint32_t> &avatars = {});
 // Client: enemies of ours alone, for the host's game to make too (they are
 // not taken away); host: such a request.
 struct Request

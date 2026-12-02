@@ -1575,15 +1575,19 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
             // for any of them (enemies.h).
             {
                 std::vector<std::array<float, 3>> places;
+                std::vector<uint32_t> avatars;
                 const double t = now();
                 for (const auto &[id, r] : g_remotes)
                 {
                     kh2net::PlayerState ps;
                     if (r.interp.sample(t, ps) && t - r.interp.lastArrival() < 1.0 && ps.world == me.now.world &&
                         ps.room == me.now.room && ps.hp > 0)
+                    {
                         places.push_back({ps.pos[0], ps.pos[1], ps.pos[2]});
+                        avatars.push_back(kh2avatars::enabled() ? kh2avatars::objectFor(id) : 0);
+                    }
                 }
-                kh2enemies::setOtherPlayers(places);
+                kh2enemies::setOtherPlayers(places, avatars);
             }
             if (guestFrame / 3 != g_lastEnemyFrame / 3 && me.now.world != 0)
             {

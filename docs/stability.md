@@ -125,10 +125,18 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   other player attacking: all over, counts at 0 (it stuck within 2-6
   cycles before). "is still going after a second" in the log names what
   holds an object that should be gone, should it happen again.
-- An avatar our removal makes leave is known by the removal itself
-  (kh2puppets::leavingNow), not only by a 5 s window after it was asked;
-  and a player object that is neither ours nor a known avatar being torn
-  down as the player is logged. KH2_LEAVE_LOG / KH2_UPDATE_LOG: traces.
+- An avatar we removed was torn down as THE player (every player pointer
+  cleared, the player's camera and lock-on state reset: ours). A
+  party-class object's leave (vtable +0x20, FUN_001D0CE8) jumps to the
+  player teardown (0x00178280), and the recompiled function makes that
+  jump as a plain call of the original (generated/main/..._0x1d0ce8.cpp),
+  not through the table of replaced functions: teardownHook, which tears
+  an avatar down as a plain object, was never reached from there. The
+  pointers were put back afterwards, the rest was not; before the put-back
+  could always run (see above) the player was gone for good. An avatar's
+  leave goes to teardownHook now (avatars.cpp partyLeaveHook). Any other
+  hook on a function that is only reached by a jump inside recompiled
+  code has the same blind spot.
 
 Known: a freeze (picture still, music on) at the start of the Hollow Bastion
 Dusk fight as another player drove, not caught by the three cases above and

@@ -340,6 +340,36 @@ void teardownHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 }
 
 
+// A party-class object's leave (vtable +0x20, FUN_001D0CE8) clears a player
+// pointer (0x00352400) and jumps to the player teardown. The recompiled
+// function makes that jump as a plain call of the original, not through the
+// table of replaced functions: teardownHook was never reached that way, and
+// an avatar made to leave by us was torn down as THE player every time
+// (every player pointer cleared, the player's camera and lock-on state
+// reset: ours). An avatar's leave goes to teardownHook from here.
+constexpr uint32_t kPartyLeave = 0x001D0CE8;
+PS2Runtime::RecompiledFunction g_partyLeave = nullptr;
+void partyLeaveHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t obj = getRegU32(ctx, 4);
+    bool avatar = false;
+    if (ctx->pc == kPartyLeave && obj && obj != g_ourPlayerShared.load(std::memory_order_relaxed))
+    {
+        for (const auto &a : g_avatarObjs)
+            avatar = avatar || a.load(std::memory_order_relaxed) == obj;
+        for (int i = 0; i < 4; ++i)
+            avatar = avatar || (g_leaving[i].load() == obj && nowMs() - g_leavingAt[i].load() < 5000);
+        avatar = avatar || kh2puppets::leavingNow() == obj;
+    }
+    if (!avatar)
+    {
+        kh2::callOriginal(g_partyLeave, rdram, ctx, runtime);
+        return;
+    }
+    ctx->pc = kPlayerTeardown; // (a0 and ra as they are: the jump the leave makes)
+    teardownHook(rdram, ctx, runtime);
+}
+
 // Orbs: a prize's effect (FUN_001A52A8, with its type's amounts) gives HP
 // through the object's add_hp (0x00187520) from 0x001A5308, to every party
 // member: also to the one holding a remote player's place. An orb heals only
@@ -1051,6 +1081,12 @@ bool install(PS2Runtime &runtime)
     g_cacheClear = runtime.lookupFunction(kCacheClear);
     if (!g_cacheClear || !runtime.replaceFunction(kCacheClear, &cacheClearHook))
         g_cacheClear = nullptr;
+    g_partyLeave = runtime.lookupFunction(kPartyLeave);
+    if (!g_partyLeave || !runtime.replaceFunction(kPartyLeave, &partyLeaveHook))
+    {
+        std::fprintf(stderr, "[avatars] could not hook the party leave (0x%08X)\n", kPartyLeave);
+        g_partyLeave = nullptr;
+    }
     g_teardown = runtime.lookupFunction(kPlayerTeardown);
     if (!g_teardown || !runtime.replaceFunction(kPlayerTeardown, &teardownHook))
         g_teardown = nullptr;

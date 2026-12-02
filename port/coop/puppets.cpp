@@ -707,6 +707,97 @@ void startNumHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         kh2::callOriginal(g_startNum, rdram, ctx, runtime);
 }
 
+// FUN_001B99D0: each frame the game works out the motion of the objects on
+// its list (head 0x01D48DB0, next at +0x8B8), a held object (its owner at
+// +0x570) only once its owner's is done (the owner's +0x7F8 & 0x100), and it
+// goes round the list until it is empty. An owner that is not on the list is
+// never done: a copy of ours kept aside (not acted, see kNoAct) with its
+// Keyblade in hand stopped the game there for good, inside one frame (the
+// picture frozen, the music going on: a friend driving in a fight). What is
+// held by an object that is not on the list does not wait for it.
+constexpr uint32_t kCalcMotions = 0x001B99D0, kCalcList = 0x01D48DB0, kCalcNext = 0x8B8, kObjHolder = 0x570,
+                   kObjState = 0x7F8;
+PS2Runtime::RecompiledFunction g_calcMotions = nullptr;
+void calcMotionsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == kCalcMotions)
+    {
+        const auto word = [&](uint32_t a) {
+            uint32_t v;
+            std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4);
+            return v;
+        };
+        const auto ok = [](uint32_t a) { return a >= 0x00100000u && a < 0x02000000u && !(a & 3); };
+        uint32_t listed[256];
+        int n = 0;
+        for (uint32_t o = word(kCalcList); ok(o) && n < 256; o = word(o + kCalcNext))
+            listed[n++] = o;
+        for (int i = 0; i < n; ++i)
+        {
+            const uint32_t holder = word(listed[i] + kObjHolder);
+            if (!ok(holder) || (word(holder + kObjState) & 0x100u))
+                continue;
+            bool on = false;
+            for (int k = 0; k < n && !on; ++k)
+                on = listed[k] == holder;
+            if (on)
+                continue;
+            const uint32_t state = word(holder + kObjState) | 0x100u;
+            std::memcpy(rdram + ((holder + kObjState) & 0x01FFFFFFu), &state, 4);
+            static int told = 0;
+            if (told++ < 10)
+            {
+                std::printf("[puppets] %08X is held by %08X, whose motion is not worked out this frame: it does not wait\n",
+                            listed[i], holder);
+                std::fflush(stdout);
+            }
+        }
+    }
+    kh2::callOriginal(g_calcMotions, rdram, ctx, runtime);
+}
+
+// FUN_00320468(list, obj): takes obj off a list (next at +0x8B8), looking for
+// it from the head on and never stopping when it is not there (past the last
+// one it reads on from address 0). The motion walk above takes off each
+// object it has worked out; one that is not on the list stopped the game
+// there for good. Not on the list: nothing to take off.
+constexpr uint32_t kListRemove = 0x00320468;
+PS2Runtime::RecompiledFunction g_listRemove = nullptr;
+void listRemoveHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    if (ctx->pc == kListRemove)
+    {
+        const auto word = [&](uint32_t a) {
+            uint32_t v;
+            std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4);
+            return v;
+        };
+        const auto ok = [](uint32_t a) { return a >= 0x00100000u && a < 0x02000000u && !(a & 3); };
+        const uint32_t list = getRegU32(ctx, 4), obj = getRegU32(ctx, 5);
+        bool on = false;
+        int n = 0;
+        if (ok(list))
+            for (uint32_t o = word(list); ok(o) && n < 4096 && !on; o = word(o + kCalcNext), ++n)
+                on = o == obj;
+        if (ok(list) && !on)
+        {
+            static int told = 0;
+            if (told++ < 20)
+            {
+                std::printf("[puppets] %08X is taken off the motion list, and is not on it (%d there; flags %08X state %08X "
+                            "holder %08X; walk s0 %08X s1 %08X s2 %08X ra %08X): left alone\n",
+                            obj, n, ok(obj) ? word(obj + 0x10C) : 0, ok(obj) ? word(obj + kObjState) : 0,
+                            ok(obj) ? word(obj + kObjHolder) : 0, getRegU32(ctx, 16), getRegU32(ctx, 17), getRegU32(ctx, 18),
+                            getRegU32(ctx, 31));
+                std::fflush(stdout);
+            }
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+    }
+    kh2::callOriginal(g_listRemove, rdram, ctx, runtime);
+}
+
 // FUN_00193608(obj) override; runs on the EE thread.
 void buildMatrixHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
@@ -905,6 +996,18 @@ bool install(PS2Runtime &runtime)
     g_boneMatrix = runtime.lookupFunction(kBoneMatrix);
     if (!g_boneMatrix || !runtime.replaceFunction(kBoneMatrix, &boneMatrixHook))
         g_boneMatrix = nullptr;
+    g_listRemove = runtime.lookupFunction(kListRemove);
+    if (!g_listRemove || !runtime.replaceFunction(kListRemove, &listRemoveHook))
+    {
+        std::fprintf(stderr, "[puppets] could not hook 0x%08X\n", kListRemove);
+        g_listRemove = nullptr;
+    }
+    g_calcMotions = runtime.lookupFunction(kCalcMotions);
+    if (!g_calcMotions || !runtime.replaceFunction(kCalcMotions, &calcMotionsHook))
+    {
+        std::fprintf(stderr, "[puppets] could not hook 0x%08X\n", kCalcMotions);
+        g_calcMotions = nullptr;
+    }
     g_buildMatrix = runtime.lookupFunction(kh2state::addr::ObjBuildMatrix);
     if (!g_buildMatrix || !runtime.replaceFunction(kh2state::addr::ObjBuildMatrix, &buildMatrixHook))
     {

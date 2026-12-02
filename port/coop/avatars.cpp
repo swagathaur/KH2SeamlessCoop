@@ -197,6 +197,38 @@ void teardownHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         std::printf("[avatars] %08X is torn down as an object (not as the player)\n", obj);
         std::fflush(stdout);
         unlinkPlayer(rdram, obj);
+        // What it holds lets go of it here, and leaves: its Keyblade is an
+        // object of its own, in hand (held, +0x570) in a fight, and it
+        // outlived the avatar. Each frame the game updates a held object
+        // only after its holder (FUN_001B9670), going round until all are
+        // done: held by an object that is gone, the Keyblade was never done
+        // and the game stayed in that frame for good (the picture frozen,
+        // the music going on: a friend reverting from a form in a fight).
+        {
+            constexpr uint32_t kAllObjects = 0x01D48DA0, kAllNext = 0x8B4, kHolderPose = 0x60C, kOwnPose = 0x80C;
+            constexpr uint32_t kWeaponOwner = 0x570;
+            const auto rd = [&](uint32_t a) {
+                uint32_t v;
+                std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4);
+                return v;
+            };
+            const auto wr = [&](uint32_t a, uint32_t v) { std::memcpy(rdram + (a & 0x01FFFFFFu), &v, 4); };
+            const auto inRam = [](uint32_t a) { return a >= 0x00100000u && a < 0x02000000u && !(a & 3); };
+            int n = 0;
+            for (uint32_t o = rd(kAllObjects); inRam(o) && n < 1024; o = rd(o + kAllNext), ++n)
+            {
+                if (o == obj || rd(o + kWeaponOwner) != obj)
+                    continue;
+                wr(o + kHolderPose, rd(o + kOwnPose)); // (as YS::OBJ::detach)
+                wr(o + kWeaponOwner, 0u);
+                const uint32_t vt = rd(o);
+                const uint32_t leave = inRam(vt) ? rd(vt + 0x20) : 0;
+                if (inRam(leave))
+                    kh2guest::postCall(kh2guest::Call{leave, {o}, {}});
+                std::printf("[avatars] %08X, which it held, lets go of it and leaves\n", o);
+                std::fflush(stdout);
+            }
+        }
         // Its motion (+0x140) lets go of nothing: its animation instances
         // (motion +0x108, 8 of them, 8 apart), the motion set's refcount
         // (+0x148) and its callback (+0x194) are the ones our player's

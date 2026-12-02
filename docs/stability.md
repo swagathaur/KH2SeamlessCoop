@@ -84,6 +84,18 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   thread's object, VM +0x38). KH2_TRAP_LOG=<serial> traces a script's
   traps; with KH2_TRAP_RAW=<lines>, the threads not yet known by owner too.
 
+- A drive or a revert by another player in a fight froze the game (the
+  picture still, the music going on). Each frame the game updates and then
+  poses every object, a held one (a Keyblade in hand: only in a fight)
+  only after its holder, going round until all are done (FUN_001B9670,
+  FUN_001B99D0). Three ways it never got done: an avatar torn down "as an
+  object" left its Keyblade behind, held by an object that was gone (now
+  the Keyblade lets go and leaves with it, avatars.cpp teardownHook); a
+  base avatar kept aside is not posed, and its Keyblade waited for it (it
+  no longer waits for a holder that is not on the frame's list); and an
+  object taken off that list while not on it (FUN_00320468 looked for it
+  for ever; now a no-op, logged as "is not on it").
+
 ## Not covered
 
 Summons through the command menu (the menu's cursor is hard to drive

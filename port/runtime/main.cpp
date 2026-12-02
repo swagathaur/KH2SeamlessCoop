@@ -1975,6 +1975,7 @@ bool headlessPump(void *userData)
         }
     }
     kh2coop::tick(h.runtime->memory().getRDRAM(), frame);
+    kh2puppets::watchStall(h.runtime->memory().getRDRAM(), *h.runtime);
     kh2unlock::tick(h.runtime->memory().getRDRAM(), frame);
     kh2formcache::tick(h.runtime->memory().getRDRAM());
     if (kh2pgs::active() && frame != h.lastGpuFrame)
@@ -2021,6 +2022,7 @@ bool playPump(void *userData)
         }
     }
     kh2coop::tick(h.runtime->memory().getRDRAM(), frame);
+    kh2puppets::watchStall(h.runtime->memory().getRDRAM(), *h.runtime);
     kh2unlock::tick(h.runtime->memory().getRDRAM(), frame);
     kh2formcache::tick(h.runtime->memory().getRDRAM());
     if (frame != h.lastGpuFrame)

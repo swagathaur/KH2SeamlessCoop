@@ -18,6 +18,7 @@
 #include "hle_call.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/ps2_pad_host.h"
 
 namespace kh2puppets
@@ -718,16 +719,54 @@ void startNumHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 constexpr uint32_t kCalcMotions = 0x001B99D0, kCalcList = 0x01D48DB0, kCalcNext = 0x8B8, kObjHolder = 0x570,
                    kObjState = 0x7F8;
 PS2Runtime::RecompiledFunction g_calcMotions = nullptr;
+std::atomic<int64_t> g_lastWalkMs{0};
+int64_t wallMs()
+{
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
 void calcMotionsHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     if (ctx->pc == kCalcMotions)
     {
+        g_lastWalkMs.store(wallMs(), std::memory_order_relaxed);
         const auto word = [&](uint32_t a) {
             uint32_t v;
             std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4);
             return v;
         };
         const auto ok = [](uint32_t a) { return a >= 0x00100000u && a < 0x02000000u && !(a & 3); };
+        // (And what is held by an object that is no longer among the game's
+        // objects at all lets go of it: the game's update goes round its
+        // objects until each held one's holder is done (FUN_001B9670), for
+        // good when the holder is gone.)
+        {
+            static uint32_t objects[512];
+            int count = 0;
+            for (uint32_t o = word(0x01D48DA0u); ok(o) && count < 512; o = word(o + 0x8B4))
+                objects[count++] = o;
+            for (int i = 0; i < count && count < 512; ++i)
+            {
+                const uint32_t holder = word(objects[i] + kObjHolder);
+                if (!holder)
+                    continue;
+                bool there = false;
+                for (int k = 0; k < count && !there; ++k)
+                    there = objects[k] == holder;
+                if (there)
+                    continue;
+                const uint32_t zero = 0, pose = word(objects[i] + 0x80C);
+                std::memcpy(rdram + ((objects[i] + 0x60C) & 0x01FFFFFFu), &pose, 4); // (as YS::OBJ::detach)
+                std::memcpy(rdram + ((objects[i] + kObjHolder) & 0x01FFFFFFu), &zero, 4);
+                static int told = 0;
+                if (told++ < 20)
+                {
+                    std::printf("[puppets] %08X is held by %08X, which is not among the objects any more: it lets go\n",
+                                objects[i], holder);
+                    std::fflush(stdout);
+                }
+            }
+        }
         uint32_t listed[256];
         int n = 0;
         for (uint32_t o = word(kCalcList); ok(o) && n < 256; o = word(o + kCalcNext))
@@ -1499,6 +1538,52 @@ void removeKeeping(uint32_t obj, std::vector<uint32_t> keep, std::function<bool(
         }
         return kh2guest::Call{fn, {obj}, {}};
     });
+}
+
+void watchStall(const uint8_t *rdram, PS2Runtime &runtime)
+{
+    static int64_t reportedFor = 0;
+    static int reports = 0;
+    const int64_t last = g_lastWalkMs.load(std::memory_order_relaxed);
+    if (!last || last == reportedFor || wallMs() - last < 4000 || reports >= 6)
+        return;
+    const auto word = [&](uint32_t a) {
+        uint32_t v;
+        std::memcpy(&v, rdram + (a & 0x01FFFFFFu), 4);
+        return v;
+    };
+    const auto ok = [](uint32_t a) { return a >= 0x00100000u && a < 0x02000000u && !(a & 3); };
+    if (!word(kh2state::addr::PlayerPtr))
+        return; // (no player: a load, a cutscene)
+    reportedFor = last;
+    ++reports;
+    std::printf("[stall] the game has not gone through its objects for 4 s (a pause menu looks like this too)\n");
+    const EeKernelSnapshot k = runtime.eeScheduler().snapshot();
+    for (const EeThreadSnapshot &t : k.threads)
+        std::printf("[stall]   thread #%d pc %08X ra %08X sp %08X status %d wait %d/%d%s\n", t.id, t.pc, t.ra, t.sp,
+                    int(t.status), int(t.waitReason), t.waitId, t.id == k.runningThreadId ? " (running)" : "");
+    const uint32_t cur = word(0x00351210u);
+    std::printf("[stall]   object in hand %08X; player %08X; job part way %d\n", cur, word(kh2state::addr::PlayerPtr),
+                int(kh2guest::busy()));
+    const auto line = [&](const char *what, uint32_t o) {
+        const uint32_t holder = ok(o) ? word(o + kObjHolder) : 0;
+        const uint32_t rec = ok(o) ? word(o + 0x8) : 0;
+        std::printf("[stall]   %s %08X entry %04X flags %08X state %08X holder %08X (its flags %08X state %08X)\n", what, o,
+                    ok(rec) ? word(rec) & 0xFFFF : 0, ok(o) ? word(o + 0x10C) : 0, ok(o) ? word(o + kObjState) : 0, holder,
+                    ok(holder) ? word(holder + 0x10C) : 0, ok(holder) ? word(holder + kObjState) : 0);
+    };
+    if (ok(cur))
+        line("in hand:", cur);
+    int n = 0;
+    for (uint32_t o = word(kCalcList); ok(o) && n < 40; o = word(o + kCalcNext), ++n)
+        line("motion list:", o);
+    n = 0;
+    int all = 0;
+    for (uint32_t o = word(0x01D48DA0u); ok(o) && all < 400; o = word(o + 0x8B4), ++all)
+        if ((!(word(o + kObjState) & 0x800u) || word(o + kObjHolder)) && n++ < 40)
+            line("object (not updated, or held):", o);
+    std::printf("[stall]   %d object(s) in all\n", all);
+    std::fflush(stdout);
 }
 
 void setMode(Mode mode) { g_mode = mode; }

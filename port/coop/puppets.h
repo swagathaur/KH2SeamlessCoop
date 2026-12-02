@@ -46,6 +46,10 @@ void setMode(Mode mode);
 Mode mode();
 
 bool install(PS2Runtime &runtime);
+// Once a frame, host thread: when the game has not gone through its objects
+// for a few seconds (a frozen picture with the music going on), say once
+// where its main thread is and which objects it is waiting on.
+void watchStall(const uint8_t *rdram, PS2Runtime &runtime);
 void setEnabled(bool on);
 bool enabled();
 // Host loop: where the remote players are now (only those with a body).

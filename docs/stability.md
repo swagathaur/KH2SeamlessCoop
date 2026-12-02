@@ -107,6 +107,12 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   Seen once here before the change (all of kPlayerRefs at 0); not caught
   again after it: the avatar's remake did not come in two more tries.
 
+Known: a freeze (picture still, music on) at the start of the Hollow Bastion
+Dusk fight as another player drove, not caught by the three cases above and
+not reproduced here. `[stall]` lines in the log (puppets.cpp watchStall) say
+where the game's main thread is and which objects it waits on when it has
+not gone through its objects for 4 s (a pause menu prints them too).
+
 ## Not covered
 
 Summons through the command menu (the menu's cursor is hard to drive

@@ -48,6 +48,14 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   wiped in Valor Form; leaving a session while down (up with 1 HP: a Game
   Over then ran into the way back to one's own story, a black screen);
   dying alone after leaving is the game's own Game Over.
+  Dec 3, later: the lock on a downed player's pad held through a
+  mission's ending, so a downed host could not confirm the reward prompts
+  and everyone waited there (and with avatars away for the ending, the
+  others no longer had them in their item menu). The lock is now only on
+  the player's own control; an event taking over (cutscene, mission
+  ending, room change) stands a downed player up with 1 HP. A Hi-Potion
+  used on the downed host from the client's item menu revives them
+  (tested through the menu).
   Not covered: the Tinker Bell and Mickey rescues are skipped while a
   partner stands (the player goes down instead); "Load Game" chosen by
   the host at the Game Over (clients wait at theirs); a mission failed by

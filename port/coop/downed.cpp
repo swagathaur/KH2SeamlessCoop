@@ -42,6 +42,7 @@ double g_wipedAt = 0;
 double g_lastPress = -100;
 constexpr uint32_t kPadCircle = 0x2000; // the game's confirm
 double g_lastFall = -100;
+double g_eventSince = -1; // down, and the game's control has been elsewhere since then
 bool g_noFall = false; // the fall left the bind pose for this player's character (reset with the session)
 std::vector<bool> g_othersDown;
 
@@ -335,6 +336,7 @@ void tick(uint8_t *rdram, bool session, const std::vector<Other> &others)
         {
             g_downed = true;
             g_downedAt = now();
+            g_eventSince = -1;
             kh2input::setGameBlocked(true);
             fall(rdram);
             std::printf("[downed] you are down: a partner can heal you\n");
@@ -343,8 +345,29 @@ void tick(uint8_t *rdram, bool session, const std::vector<Other> &others)
         }
         return;
     }
-    if (!inWorld)
-        return; // (a room is loading: as we were)
+    // The lock is on the player's own control only. With the game's control
+    // elsewhere (a cutscene, a mission's ending and its reward prompts, a
+    // room loading) the pad is the player's: a downed host could not confirm
+    // the mission's rewards, and everyone waited on those prompts for good.
+    const bool playing = inWorld && st.control == 0;
+    kh2input::setGameBlocked(playing);
+    if (!playing)
+    {
+        // An event that has taken over ends the fight for the downed too,
+        // as it does for the game's own fallen party members: up with 1 HP
+        // (lying "dead" through the story's scenes is not a state it knows).
+        if (g_eventSince < 0)
+            g_eventSince = now();
+        else if (now() - g_eventSince > 1.0)
+        {
+            if (hp <= 0)
+                wr<int32_t>(rdram, slot(), 1);
+            standUp("the fight is over");
+            g_eventSince = -1;
+        }
+        return;
+    }
+    g_eventSince = -1;
     if (hp > 0)
     {
         standUp("a partner healed you");

@@ -1476,8 +1476,8 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
         std::memcpy(&jumping, rdram + kh2state::addr::MapJumpTask, 4);
         if (now() - g_intentAt > 20.0)
             g_haveIntent = false; // (stale: the fallback below follows where the host is)
-        else if (me.now.world == g_intent.world && me.now.room == g_intent.room && !jumping)
-            g_haveIntent = false;
+        else if (me.now.world == g_intent.world && me.now.room == g_intent.room && !jumping && !kh2downed::wiped())
+            g_haveIntent = false; // (after a party wipe the host's Continue loads its room again: so do we)
         else if (rd32(rdram, kMenuRunning) != 0 && !kh2gummi::inGummi(rdram) && me.control == 3)
         {
             // A menu a scene put up (the story's "Party Members have been

@@ -9,9 +9,11 @@
 //  - A partner who heals them (Cure, a potion, anything that heals a party
 //    member: partners.h sends it as a heal) brings them back with that HP.
 //    Nothing else does.
-//  - When every player in the session is down, each game starts its own
-//    Game Over (FUN_001AF290, what the death does); the host's choice there
-//    is everyone's (coop.cpp).
+//  - When every player in the session is down, the host's game runs the
+//    death it kept back (the Game Over; in a mission its failure). The
+//    clients' games run none: they stay down, follow the host's jump when it
+//    continues (coop.cpp follows an intent for the same room then), and get
+//    up with full HP.
 #pragma once
 
 #include <cstdint>

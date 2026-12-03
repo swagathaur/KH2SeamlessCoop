@@ -69,6 +69,20 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   Hi-Potion from the client's menu revives the downed host, the pause
   menu opens and closes, the mission completes with the host down (up
   with 1 HP, prompts confirmed) and its ending runs with no bad access.
+  Dec 3, fourth: after a party wipe the client did not come back with the
+  host's Continue. The client ran a Game Over of its own and was to
+  confirm it when the host's game was back, but that Game Over is a scene
+  to the skip sync (skipped "with the host") and a menu to the follow
+  (closed "the host is moving on"), and with no player the follow never
+  ran: the client was left dead in the room. A client's game now runs no
+  Game Over in a session: it only ever goes down, waits while the host's
+  Game Over is up, follows the host's jump when it continues (also when it
+  is the same room) and gets up there with full HP and MP. Also: a downed
+  player took the HP orbs of enemies killed beside them and came back by
+  themselves, 1 HP at a time (orbs do nothing for a downed player now).
+  Tested: wipe and Continue in Hollow Bastion 04-09 (same room; the host
+  pressing Start at its Game Over first) and in the gate mission (the
+  Continue lands in 04-01: the client follows there).
   Not covered: the Tinker Bell and Mickey rescues are skipped while a
   partner stands (the player goes down instead); "Load Game" chosen by
   the host at the Game Over (clients wait at theirs); a mission failed by

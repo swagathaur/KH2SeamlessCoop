@@ -39,8 +39,7 @@ bool g_downed = false;
 double g_downedAt = 0;
 bool g_wiped = false; // everyone down: the Game Over is under way
 double g_wipedAt = 0;
-double g_lastPress = -100;
-constexpr uint32_t kPadCircle = 0x2000; // the game's confirm
+
 double g_lastFall = -100;
 double g_eventSince = -1; // down, and the game's control has been elsewhere since then
 bool g_noFall = false; // the fall left the bind pose for this player's character (reset with the session)
@@ -264,11 +263,49 @@ void tick(uint8_t *rdram, bool session, const std::vector<Other> &others)
         return;
     }
     // (For the game thread: what a death means right now.)
-    g_mayGoDown = !g_wiped && standing > 0;
-    g_lastStanding = !g_wiped && present > 0 && standing == 0;
+    // A client's game never runs a Game Over of its own in a session: the
+    // party's is the host's (its Continue or load brings everyone back), so
+    // a client only ever goes down. (Its own Game Over was skipped as a
+    // scene with the host's, and closed as a menu when the host moved on:
+    // the client was left dead in the room with nothing to confirm.)
+    bool client = false, hostBack = false;
+    for (const Other &o : others)
+        if (o.host)
+        {
+            client = true;
+            hostBack = o.present && !o.downed;
+        }
+    g_mayGoDown = client ? present > 0 : !g_wiped && standing > 0;
+    g_lastStanding = !client && !g_wiped && present > 0 && standing == 0;
 
     const int32_t hp = rd<int32_t>(rdram, slot());
-    if (g_wiped)
+    const auto fullHp = [&] {
+        wr<int32_t>(rdram, slot(), rd<int32_t>(rdram, slot() + kh2state::addr::SlotMaxHp));
+        wr<int32_t>(rdram, slot() + kh2state::addr::SlotMp, rd<int32_t>(rdram, slot() + kh2state::addr::SlotMaxMp));
+    };
+    if (client)
+    {
+        kh2input::setForcedButtons(0);
+        if (!g_downed)
+            g_wiped = false;
+        else if (!g_wiped && present > 0 && standing == 0)
+        {
+            g_wiped = true;
+            g_wipedAt = now();
+            std::printf("[downed] everyone is down: the host's Game Over (we wait, and follow its Continue)\n");
+            std::fflush(stdout);
+            kh2pgs::toast("Everyone is down: waiting for the host", 6.0);
+        }
+        else if (g_wiped && hostBack && inWorld && st.control == 0 && now() - g_wipedAt > 1.0)
+        {
+            // The host is back in the world: so are we, as after a Continue.
+            g_wiped = false;
+            fullHp();
+            standUp("the host continued");
+            return;
+        }
+    }
+    else if (g_wiped)
     {
         const double t = now();
         kh2input::setForcedButtons(0);
@@ -287,36 +324,8 @@ void tick(uint8_t *rdram, bool session, const std::vector<Other> &others)
             }
             return;
         }
-        // The Game Over's choice is the host's. A client's game shows it and
-        // takes none of its own; when the host's game is back in the world
-        // (they chose Continue), ours confirms its Continue too (the cursor's
-        // place when the menu opens), the game's own way back to the
-        // checkpoint.
-        bool haveHost = false, hostBack = false;
-        for (const Other &o : others)
-            if (o.host)
-            {
-                haveHost = true;
-                hostBack = o.present && !o.downed;
-            }
-        if (!haveHost)
-        {
-            // We are the host (or there is none any more): our choice.
-            kh2input::setGameBlocked(false);
-            return;
-        }
-        kh2input::setGameBlocked(true);
-        if (hostBack && t - g_wipedAt > 3.0)
-        {
-            if (t - g_lastPress > 1.0)
-            {
-                g_lastPress = t;
-                std::printf("[downed] the host continued: so do we\n");
-                std::fflush(stdout);
-            }
-            if (t - g_lastPress < 0.15)
-                kh2input::setForcedButtons(kPadCircle);
-        }
+        // The host's Game Over: its own choice there.
+        kh2input::setGameBlocked(false);
         return;
     }
     // We died as the last one standing: the game's own Game Over is on.
@@ -360,9 +369,14 @@ void tick(uint8_t *rdram, bool session, const std::vector<Other> &others)
             g_eventSince = now();
         else if (now() - g_eventSince > 1.0)
         {
-            if (hp <= 0)
+            // (A client waiting on the host's Game Over: this is its room
+            // loading again behind the host's Continue.)
+            if (g_wiped)
+                fullHp();
+            else if (hp <= 0)
                 wr<int32_t>(rdram, slot(), 1);
-            standUp("the fight is over");
+            standUp(g_wiped ? "the host continued" : "the fight is over");
+            g_wiped = false;
             g_eventSince = -1;
         }
         return;
@@ -373,8 +387,8 @@ void tick(uint8_t *rdram, bool session, const std::vector<Other> &others)
         standUp("a partner healed you");
         return;
     }
-    // Everyone down: the Game Over, together.
-    if (present > 0 && standing == 0)
+    // Everyone down: the Game Over (the host's game; the others wait).
+    if (!client && present > 0 && standing == 0)
     {
         g_wiped = true;
         g_wipedAt = now();

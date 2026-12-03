@@ -1,4 +1,6 @@
 #include "avatars.h"
+
+#include "downed.h"
 #include "roomsync.h"
 #include "mission.h"
 
@@ -386,6 +388,18 @@ std::atomic<int32_t> g_orbHp[4] = {};
 void addHpHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
 {
     const int32_t amount = static_cast<int32_t>(getRegU32(ctx, 5));
+    // A downed player (downed.h) takes no orbs: the HP orbs of enemies that
+    // fell beside them brought them back by themselves, 1 HP at a time.
+    if (ctx->pc == kAddHp && amount > 0 && getRegU32(ctx, 31) == kOrbHeal && kh2downed::downNow())
+    {
+        uint32_t player = 0;
+        std::memcpy(&player, rdram + (kh2state::addr::PlayerPtr & 0x01FFFFFFu), 4);
+        if (player && getRegU32(ctx, 4) == player)
+        {
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+    }
     if (ctx->pc == kAddHp && amount > 0 && getRegU32(ctx, 31) == kOrbHeal)
     {
         uint32_t sheet = 0;

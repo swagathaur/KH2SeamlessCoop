@@ -29,6 +29,29 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
 
 ## Found and fixed
 
+- Downed players (Dec 3, rewritten). Going down relied on a minimum HP of
+  1 and a check of the HP each frame: a hit on a player at 1 HP still ran
+  the game's death, so anyone who died got the Game Over at once, their
+  avatar went from the others' games, and a heal on it there did nothing.
+  Now the game's "the player has died" (FUN_001D0D60) is ours while
+  another player stands: the player stays at 0 HP in the game's "dead"
+  action (lying down, also on the others' screens), their controls lock,
+  enemies go for the others, and only a partner's heal brings them back
+  (with that HP). When everyone is down each game runs the death it kept
+  back (so a mission fails its own way, a Drive form reverts first). At
+  the Game Over a client's game takes no choice of its own: when the
+  host's game is back from its Continue, the client's confirms its own
+  Continue. Tested (Hollow Bastion 04-09, Shadows): down by real hits,
+  healed by the other; host down, healed by the client; both down, the
+  host's Continue brings both to the room's entrance with full HP (a
+  client's own press at the Game Over does nothing); the same down and
+  wiped in Valor Form; leaving a session while down (up with 1 HP: a Game
+  Over then ran into the way back to one's own story, a black screen);
+  dying alone after leaving is the game's own Game Over.
+  Not covered: the Tinker Bell and Mickey rescues are skipped while a
+  partner stands (the player goes down instead); "Load Game" chosen by
+  the host at the Game Over (clients wait at theirs); a mission failed by
+  a wipe (the two missions on the test saves end by script before 0 HP).
 - A party wipe at 0 HP set by something other than a hit never reached
   the Game Over (both stood at 0 HP).
 - A player loading a room counted as gone for the downed rules (a wrong

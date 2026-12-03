@@ -1,4 +1,6 @@
 #include "enemies.h"
+
+#include "downed.h"
 #include "hits.h"
 
 #include <algorithm>
@@ -318,7 +320,8 @@ uint32_t nearestPlayer(const uint8_t *rdram, const float at[3], uint32_t ours)
         return x * x + y * y + z * z;
     };
     uint32_t best = ours;
-    float bestD = dist2(own);
+    // (Ours, when down, only if nobody else is here: downed.h.)
+    float bestD = kh2downed::downNow() ? 3.0e38f : dist2(own);
     std::lock_guard<std::mutex> lock(g_othersMutex);
     for (size_t i = 0; i < g_others.size() && i < g_otherObjects.size(); ++i)
     {

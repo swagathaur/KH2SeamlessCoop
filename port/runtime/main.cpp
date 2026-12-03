@@ -56,6 +56,7 @@
 #include "summons.h"
 #include "fxpool.h"
 #include "guest_call.h"
+#include "downed.h"
 #include "puppets.h"
 #include "partners.h"
 #include "hits.h"
@@ -1946,6 +1947,14 @@ bool headlessPump(void *userData)
         // The host loop can skip guest frames: a button newly held is a press
         // even when its first frame was not seen.
         static uint32_t lastHeld = 0;
+        if (kh2input::gameBlocked())
+        {
+            // (As the player's pad: a downed player's game sees none of it.)
+            heldAll = pressed = 0;
+            sticks |= 0x00008080u;
+            sticks &= 0xFFFF8080u;
+        }
+        heldAll |= kh2input::forcedButtons();
         pressed |= heldAll & ~lastHeld;
         lastHeld = heldAll;
         ps2PadPublishHostState(heldAll, pressed, sticks);
@@ -2406,6 +2415,7 @@ int main(int argc, char **argv)
     kh2names::install(runtime);
     kh2roomlock::install(runtime);
     kh2enemies::install(runtime);
+    kh2downed::install(runtime);
     kh2puppets::setMode(opt.puppetSpawn ? kh2puppets::Mode::Spawn : kh2puppets::Mode::Borrow);
     if (opt.player > 1)
         opt.coop.preferredId = static_cast<uint8_t>(opt.player - 1);

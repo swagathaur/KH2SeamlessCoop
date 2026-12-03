@@ -36,6 +36,11 @@ void setBlockedButtons(uint32_t mask);
 // The game sees no buttons and a centred left stick (the camera stays free):
 // a downed co-op player.
 void setGameBlocked(bool on);
+bool gameBlocked();
+// Buttons (PS2 mask) the game sees held whatever the player does, also while
+// blocked: a co-op client's Game Over taking the host's choice (downed.h).
+void setForcedButtons(uint32_t mask);
+uint32_t forcedButtons();
 // The controller this window reads (Options::controller), now.
 void setController(int choice);
 int controller();

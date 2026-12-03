@@ -1,4 +1,6 @@
 #include "partners.h"
+
+#include "downed.h"
 #include "names.h"
 
 #include <algorithm>
@@ -1669,6 +1671,8 @@ void applyHeal(uint8_t *rdram, int32_t hp, int32_t mp)
         const int32_t max = rd<int32_t>(rdram, base + kh2state::addr::SlotMaxHp);
         if (now > 0) // a heal does not raise the dead
             wr<int32_t>(rdram, base + kh2state::addr::SlotHp, std::min(max, now + hp));
+        else
+            kh2downed::revive(rdram, hp); // (it does raise the downed: downed.h)
     }
     if (mp > 0)
     {

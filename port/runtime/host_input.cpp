@@ -63,6 +63,7 @@ std::atomic<bool> g_rumbleOn{true};
 std::atomic<bool> g_suppressed{false};
 std::atomic<uint32_t> g_blocked{0}; // buttons the game does not see now
 std::atomic<bool> g_gameBlocked{false}; // the game sees an idle pad (a downed co-op player)
+std::atomic<uint32_t> g_forced{0};      // buttons the game sees held regardless
 std::atomic<uint32_t> g_rawHeld{0};   // buttons before suppression (our own menus read these)
 std::atomic<uint32_t> g_rawSticks{0x80808080u};
 void (*g_comboFn)() = nullptr;
@@ -338,6 +339,9 @@ bool confirmOnBottom() { return g_opt.confirmOnBottom; }
 void setSuppressed(bool on) { g_suppressed = on; }
 void setBlockedButtons(uint32_t mask) { g_blocked = mask; }
 void setGameBlocked(bool on) { g_gameBlocked = on; }
+bool gameBlocked() { return g_gameBlocked.load(); }
+void setForcedButtons(uint32_t mask) { g_forced = mask; }
+uint32_t forcedButtons() { return g_forced.load(); }
 void setController(int choice) { g_padChoice = choice; }
 int controller() { return g_padChoice.load(); }
 uint32_t rawButtons() { return g_rawHeld.load(); }
@@ -604,6 +608,7 @@ void poll(bool keyboardFocus)
         }
     }
     held &= ~g_blocked.load();
+    held |= g_forced.load();
     const uint32_t pressed = held & ~g_prevHeld;
     g_prevHeld = held;
     const uint32_t sticks = (uint32_t(rx) << 24) | (uint32_t(ry) << 16) | (uint32_t(lx) << 8) | ly;

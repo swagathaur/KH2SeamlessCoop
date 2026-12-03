@@ -1,34 +1,34 @@
 // Downed, not dead: in a session, a player whose HP runs out goes down
 // instead of getting the Game Over, and the others can bring them back.
 //
-//  - While another player is in the session, this player's HP cannot go
-//    below 1 (the sheet's minimum HP, +8 in the player's party slot, as the
-//    game's scripted fights use it). A hit that takes it to 1 puts the player
-//    down: their controls lock (the camera stays free), their character plays
-//    its fall (motion 0x36, as YS::SORA::_OVR__dead), and the others are told.
+//  - The game's "the player has died" (FUN_001D0D60, where the Game Over
+//    starts) is ours while another player in the session still stands: the
+//    player stays at 0 HP and goes down instead: their controls lock (the
+//    camera stays free), their character plays its fall (motion 0x36, as
+//    YS::SORA::_OVR__dead), and the others are told.
 //  - A partner who heals them (Cure, a potion, anything that heals a party
 //    member: partners.h sends it as a heal) brings them back with that HP.
-//    Otherwise they get up by themselves after a while (kGetUpSeconds) with a
-//    quarter of their HP.
-//  - When every player in the session is down at once, the minimum goes back
-//    to the game's and each game takes its own Game Over (its own add_hp
-//    finishes the player off): everyone gets the Game Over together, and with
-//    shared story the clients follow the host from the Continue.
+//    Nothing else does.
+//  - When every player in the session is down, each game starts its own
+//    Game Over (FUN_001AF290, what the death does); the host's choice there
+//    is everyone's (coop.cpp).
 #pragma once
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
+class PS2Runtime;
+
 namespace kh2downed
 {
-constexpr double kGetUpSeconds = 30.0;
-
+bool install(PS2Runtime &runtime);
 struct Other
 {
     std::string name;
     bool present = false; // in the session (their game is sending; also while it loads a room)
     bool downed = false;
+    bool host = false; // the session's host
 };
 
 // Once per host-loop iteration. `session`: in a session with at least one
@@ -36,6 +36,14 @@ struct Other
 void tick(uint8_t *rdram, bool session, const std::vector<Other> &others);
 // This player is down now (sent to the others in the player state flags).
 bool downed();
-// Forget everything (session over): the game's own minimum HP back.
+// The same, for the game's thread (enemies do not go for a downed player
+// while another stands: enemies.cpp).
+bool downNow();
+// Forget everything (session over).
 void reset(uint8_t *rdram);
+// A partner's heal while we are down: back up with that HP (true: taken).
+bool revive(uint8_t *rdram, int32_t hp);
+// Everyone was down and the Game Over is under way in this game.
+bool wiped();
+
 } // namespace kh2downed

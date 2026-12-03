@@ -1383,6 +1383,7 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
         {
             kh2net::PlayerState ps;
             kh2downed::Other o;
+            o.host = id == 0 && !g_session->isHost();
             o.name = r.name.empty() ? "Player " + std::to_string(id + 1) : r.name;
             // (In the session: their game is sending. Not only while in the
             // world: one loading a room for a moment counted as gone, and two

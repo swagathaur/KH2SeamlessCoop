@@ -66,6 +66,9 @@ struct State
     uint16_t baseEntry = 0;
     int64_t spawnAskedMs = -100000; // when its making was asked (ms)
     uint32_t waitLoggedRoom = 0xFFFFFFFFu; // (its wait logged in this room)
+    double noPlaceSince = -1;              // settled here with no party place since then
+    bool placeAsked = false;               // (this room: its place holder was asked for)
+    uint32_t placeSentOff = 0;             // (the one sent off for a scene: once)
 };
 std::mutex g_mutex; // g_states (spawn callbacks run on the EE thread)
 std::map<uint8_t, State> g_states;
@@ -1166,6 +1169,9 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
         ++g_gen;
         for (auto &[id, s] : g_states)
         {
+            s.noPlaceSince = -1;
+            s.placeAsked = false;
+            s.placeSentOff = 0;
             s.object = 0;
             s.pending = false;
             s.prepared = false;
@@ -1531,6 +1537,22 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
                             : kSheetBase + (k % kMaxAvatars) * kSheetSize;
         }
         const bool missionEnding = g_missionEnding;
+        // A place holder made late here (makePlace) goes with the avatars
+        // when the mission ends: the ending's scenes take back the memory its
+        // files are in (its motion was read from freed memory: bad accesses
+        // and null calls through the ending).
+        // The same for a scene in the room; after it the place is made again.
+        if ((missionEnding || cutscene) && s.placeAsked && s.proxy && s.proxy != s.placeSentOff && live(rdram, s.proxy))
+        {
+            std::printf("[avatars] player %u's place %08X, made here, goes for the %s\n", r.playerId + 1, s.proxy,
+                        missionEnding ? "mission's ending" : "scene");
+            std::fflush(stdout);
+            kh2puppets::remove(s.proxy);
+            s.placeSentOff = s.proxy;
+            s.proxy = 0;
+            s.placeAsked = missionEnding;
+            s.noPlaceSince = -1;
+        }
         const bool here = r.present && r.world == st.now.world && r.room == st.now.room && !missionEnding;
         if (s.object && !live(rdram, s.object))
         {
@@ -1883,6 +1905,20 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
             const uint32_t proxy = slot < 2 && !summon ? rd<uint32_t>(rdram, kFriendTable + slot * 4) : 0;
             const uint32_t was = s.proxy;
             s.proxy = proxy && live(rdram, proxy) && proxy != obj ? proxy : 0;
+            // A room made for the player alone (a mission with a guest
+            // fighter, a solo boss) has no party member to hold their place:
+            // no gauge for them, and nothing to use a potion on (a downed
+            // player there could not be brought back). Made once the room
+            // has settled.
+            if (s.proxy || summon || !settled || g_missionEnding || slot >= 2)
+                s.noPlaceSince = -1;
+            else if (s.noPlaceSince < 0)
+                s.noPlaceSince = t;
+            else if (t - s.noPlaceSince > 2.0 && !s.placeAsked)
+            {
+                s.placeAsked = true;
+                kh2partner::makePlace(rdram, int(slot) + 1, r.pos, r.yaw);
+            }
             if (was && was != s.proxy && live(rdram, was))
             {
                 // No longer anyone's place: seen again, and acting.
@@ -1893,6 +1929,17 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
             }
             if (s.proxy)
             {
+                // On their sheet (a place holder made late, kh2partner::
+                // makePlace, takes a sheet of its own: a potion used on it
+                // healed nobody).
+                if (rd<uint32_t>(rdram, s.proxy + kObjSheet) != s.sheet)
+                {
+                    std::printf("[avatars] player %u's place %08X was on sheet %08X: on theirs (%08X) now\n", r.playerId + 1,
+                                s.proxy, rd<uint32_t>(rdram, s.proxy + kObjSheet), s.sheet);
+                    std::fflush(stdout);
+                    wr<uint32_t>(rdram, s.proxy + kObjSheet, s.sheet);
+                    s.quietUntil = t + 0.5;
+                }
                 const uint32_t pf = rd<uint32_t>(rdram, s.proxy + kObjFlags);
                 if (!(pf & kNoAct))
                     wr<uint32_t>(rdram, s.proxy + kObjFlags, pf | kNoAct);

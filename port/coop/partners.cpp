@@ -992,6 +992,30 @@ static void spawnMissing(uint8_t *rdram, const kh2state::State &st, const std::v
     }
 }
 
+bool makePlace(uint8_t *rdram, int k, const float at[3], float yaw)
+{
+    if (k < 1 || k > 2)
+        return false;
+    const kh2state::State st = kh2state::read(rdram);
+    if (!st.player.valid || st.now.world == 0 || st.now.world >= 0x20)
+        return false;
+    const uint8_t who = rd<uint8_t>(rdram, kSaveParty + uint32_t(st.now.world) * 4u + uint32_t(k)) & 0x7F;
+    if (who == kNobody || who == 0 || who >= 13)
+    {
+        std::printf("[partner] no place %d to make here: the world's party has nobody there (%02X)\n", k, who);
+        std::fflush(stdout);
+        return false;
+    }
+    const uint32_t placeholder = kFriendPlaceholder[k - 1];
+    std::printf("[partner] this room made no party place %d (its list has only the player): making it\n", k);
+    std::fflush(stdout);
+    kh2puppets::spawnAt(placeholder, at, yaw, [placeholder](uint32_t obj) {
+        std::printf("[partner] place holder %04X made -> %08X\n", placeholder, obj);
+        std::fflush(stdout);
+    });
+    return true;
+}
+
 // A party member's voices (attack, jump, hurt) play from the voice bank its
 // voice context names (object +0x9B8 -> context, +0x1C: a slot of the bank
 // table at 0x01C94090, 12 bytes each: flags, part number, variant), chosen

@@ -104,6 +104,12 @@ void setReduceParty(bool on, int players);
 // A world's party places past `keep` are emptied (avatars; keep < 0: all
 // given back).
 void keepParty(uint8_t *rdram, uint8_t world, int keep);
+// Avatars: this room made no party member for place `k` (1 or 2): its spawn
+// list has only the player (a mission for the player alone). The place
+// holder is made here, the way the room's list would have (FRIEND_k), so
+// the player in that place has a party gauge and can be healed. False: the
+// world has nobody for that place.
+bool makePlace(uint8_t *rdram, int k, const float at[3], float yaw);
 // A save is being loaded over the running one (a Game Over's Load Game, the
 // title): the places left out of the old one are forgotten, not put back
 // into the new one (whose party is its own). Taken again from it next frame.

@@ -56,6 +56,19 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   ending, room change) stands a downed player up with 1 HP. A Hi-Potion
   used on the downed host from the client's item menu revives them
   (tested through the menu).
+  Dec 3, third: in a room made for the player alone (the gate mission
+  HB08_MS102: the player and Leon) the other player had no party gauge
+  and was not in the item menu's party list at all, so a downed player
+  there could not be healed. The room's spawn list has no party member
+  for the avatar's place. The place holder (FRIEND_1/2) is now made once
+  such a room has settled (kh2partner::makePlace), put on the avatar's
+  sheet (made late it took a sheet of its own: a potion on it healed
+  nobody), and sent off for a scene or the mission's ending (its motion
+  was read from memory the ending takes back: bad accesses and null
+  calls). Tested in that mission: gauge and menu entry on both games, a
+  Hi-Potion from the client's menu revives the downed host, the pause
+  menu opens and closes, the mission completes with the host down (up
+  with 1 HP, prompts confirmed) and its ending runs with no bad access.
   Not covered: the Tinker Bell and Mickey rescues are skipped while a
   partner stands (the player goes down instead); "Load Game" chosen by
   the host at the Game Over (clients wait at theirs); a mission failed by

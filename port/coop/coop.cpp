@@ -367,7 +367,9 @@ void storyTick(uint8_t *ram, uint64_t guestFrame)
         return;
     // Only the host skips: ours is a vote; the pause menu's Skip is out of reach.
     kh2skip::setLocalSkip(false);
-    kh2input::setBlockedButtons(cut ? 0x0008u : 0u);
+    // (Not while a menu is up under the scene: the story's own "Party
+    // Members have been switched" menu is closed with Start.)
+    kh2input::setBlockedButtons(cut && rd32(ram, kMenuRunning) == 0 ? 0x0008u : 0u);
     if (kh2skip::takeSkipVote())
         g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::SkipVote), {});
     // The host's skip: the same scene skipped here as soon as it plays (now,

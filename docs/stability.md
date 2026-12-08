@@ -29,6 +29,21 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
 
 ## Found and fixed
 
+- A blank (blue) screen for good in every game of the session when a
+  mission ended (Dec 8: Land of Dragons, the summit, MU07_MS106, with
+  cutscenes skipped automatically). Our skip sets the game's kick byte
+  (0x00352770) as its own Skip Scene does; the game clears it only when an
+  area starts over, and its area loop reads it every frame: set, with a
+  mission there, it ends the area to load it again (how a mission's
+  skipped scene gets to its fight). Skipping a mission's ending left it
+  set, and the area after it was ended every few frames (the room's set-up
+  ran about 20 times a second, ~2300 times in the session's log). The
+  kick is now taken back when the skipped scene is over. Reproduced with
+  two games (LIVE_EXTRA=--skip-cutscenes), then run again: the ending goes
+  on to the story's scene and its "Party Members have been switched" menu.
+  That menu is closed with Start only, which a client's pad did not give
+  the game during a scene (Start is the scene's skip menu there, the
+  host's to use): Start is the game's again while a menu is up.
 - Downed players (Dec 3, rewritten). Going down relied on a minimum HP of
   1 and a check of the HP each frame: a hit on a player at 1 HP still ran
   the game's death, so anyone who died got the Game Over at once, their

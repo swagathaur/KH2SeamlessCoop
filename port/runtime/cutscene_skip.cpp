@@ -25,6 +25,15 @@ double g_cutsceneSince = -1.0;
 bool g_holdUsed = false; // this hold already skipped something
 bool g_skippedThisScene = false; // until control comes back or the event changes
 uint32_t g_sceneKey = 0;
+// The kick byte (kUncKick) is ours to take back: the game clears it only
+// when an area starts over (FUN_00169210, and FUN_00168FA8), and the area's
+// loop reads it every frame (FUN_001D5A58): set, with a mission there
+// (MISSION::IsExec and 0x00350379), it ends the area to start it again.
+// That is how a skipped scene of a mission gets to its fight. Left set after
+// a skip of a mission's ending (which the game's own Skip Scene cannot
+// reach), the area that followed was ended every few frames for good: a
+// blank screen, in every game of the session (Land of Dragons, the summit).
+bool g_kickOurs = false;
 
 // The screen fades (dk::Fade, 0x110 bytes each from dk::getAllFade's
 // 0x003493A0; the 7th, 0x00349A00, is getWideMaskBeforeFade, the cutscenes'
@@ -95,6 +104,8 @@ bool skipCutscene(uint8_t *rdram)
     if (!inCutscene(rdram))
         return false;
     rdram[kEventSkipping] = 1;
+    if (!rdram[kUncKick])
+        g_kickOurs = true;
     rdram[kUncKick] = 1;
     g_lastSkip = now();
     const kh2state::State st = kh2state::read(rdram);
@@ -115,6 +126,17 @@ void tick(uint8_t *rdram, double skipHeld)
     const uint32_t sceneKey = uint32_t(scene.now.world) << 24 | uint32_t(scene.now.room) << 16 | scene.now.event;
     if (!cutscene || sceneKey != g_sceneKey)
     {
+        // The scene we skipped is over: so is its kick.
+        if (g_kickOurs)
+        {
+            if (rdram[kUncKick])
+            {
+                rdram[kUncKick] = 0;
+                std::printf("[skip] the skip's kick was still set after its scene: cleared\n");
+                std::fflush(stdout);
+            }
+            g_kickOurs = false;
+        }
         g_cutsceneSince = cutscene ? t : -1.0;
         g_skippedThisScene = false;
         g_sceneKey = sceneKey;

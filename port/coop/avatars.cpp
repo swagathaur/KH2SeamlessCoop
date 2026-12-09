@@ -510,11 +510,16 @@ void cacheFreeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
             std::memcpy(&data, rdram + header + 0x30, 4);
             std::memcpy(&size, rdram + header + 0x2C, 4);
         }
+        constexpr uint32_t kObjState = 0x108, kGoing = 0x10000000u;
         if (header && refs <= 1 && data >= 0x00100000u && size && size < 0x01000000u)
             for (const kh2state::ActorInfo &a : kh2state::actors(rdram))
             {
                 if (a.type != 5)
                     continue;
+                uint32_t wstate = 0;
+                std::memcpy(&wstate, rdram + ((a.address + kObjState) & 0x01FFFFFFu), 4);
+                if (wstate & kGoing)
+                    continue; // (on its way out already: its own files going with it)
                 uint32_t owner = 0;
                 std::memcpy(&owner, rdram + ((a.address + kWeaponOwner) & 0x01FFFFFFu), 4);
                 bool avatars = false;
@@ -542,6 +547,21 @@ void cacheFreeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                 }
                 if (!uses)
                     continue;
+                if (owner == kh2puppets::leavingNow())
+                    continue; // (its avatar is being removed right now)
+                {
+                    uint32_t ostate = 0;
+                    std::memcpy(&ostate, rdram + ((owner + kObjState) & 0x01FFFFFFu), 4);
+                    if (ostate & kGoing)
+                        continue;
+                }
+                // The Keyblade goes at once (its update reads the file every
+                // frame: a bone number from the new file's bytes sent the
+                // game into memory that is not there, in a loop without end:
+                // the freeze when the host changed Keyblades with a partner
+                // who had the same one). Its avatar is made again below.
+                wstate |= kGoing;
+                std::memcpy(rdram + ((a.address + kObjState) & 0x01FFFFFFu), &wstate, 4);
                 for (auto &slot : g_remake)
                 {
                     uint32_t expected = 0;
@@ -556,6 +576,35 @@ void cacheFreeHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
                             unsigned(a.entryId), usedAt, usedValue, data, size, getRegU32(ctx, 31));
                 std::fflush(stdout);
             }
+    }
+    // (Diagnostics, KH2_WEAPON_FREE_LOG=1: every weapon file let go of.)
+    static const bool weaponFreeLog = std::getenv("KH2_WEAPON_FREE_LOG") != nullptr;
+    if (weaponFreeLog && ctx->pc == kCacheFree)
+    {
+        const uint32_t a0 = getRegU32(ctx, 4);
+        uint32_t h = 0;
+        std::memcpy(&h, rdram + kCacheHeaders, 4);
+        for (int i = 0; i < 2048 && h >= 0x00100000u && h < 0x02000000u; ++i)
+        {
+            uint32_t data = 0, next = 0;
+            std::memcpy(&data, rdram + h + 0x30, 4);
+            std::memcpy(&next, rdram + h + 0x3C, 4);
+            if (h == a0 || data == a0)
+            {
+                char name[40] = {};
+                uint16_t refs = 0;
+                std::memcpy(&refs, rdram + h + 2, 2);
+                std::memcpy(name, rdram + h + 4, 39);
+                if (std::strstr(name, "W_EX"))
+                {
+                    std::printf("[avatars] free of %s (header %08X data %08X refs %u) from %08X\n", name, h, data,
+                                unsigned(refs), getRegU32(ctx, 31));
+                    std::fflush(stdout);
+                }
+                break;
+            }
+            h = next;
+        }
     }
     // (Diagnostics, KH2_FREE_LOG=1: the frees for a few seconds after an
     // avatar's teardown. Off by default: a room's teardown frees dozens of

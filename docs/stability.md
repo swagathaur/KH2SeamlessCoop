@@ -29,6 +29,19 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
 
 ## Found and fixed
 
+- A freeze when the host changed Keyblades in the menu with a partner
+  who had the same Keyblade out (Dec 10). The game reads the new
+  Keyblade's model and motion files into the place of the old ones; the
+  partner's avatar's Keyblade is made from the same files, and its update
+  then took a bone number from the new file's bytes: reads of memory that
+  is not there (0x0011D47C, 0x0011D6FC) in a loop that did not end. The
+  avatar was already made again when this is seen (cacheFreeHook), but as
+  a job, a frame or more too late. Its Keyblade is now marked as going
+  (+0x108, 0x10000000) in the hook itself, so it is not updated again.
+  Reproduced with two games (Items > Sora > weapon, Kingdom Key and
+  One-Winged Angel), then four changes back and forth: one remake each, no
+  bad access, no null call. (KH2_WEAPON_FREE_LOG=1 logs every weapon file
+  let go of.)
 - A blank (blue) screen for good in every game of the session when a
   mission ended (Dec 8: Land of Dragons, the summit, MU07_MS106, with
   cutscenes skipped automatically). Our skip sets the game's kick byte

@@ -50,6 +50,7 @@ struct State
     uint32_t object = 0;
     uint16_t entry = 0;      // the look it was made in
     bool pending = false;    // spawn job queued
+    uint32_t askSerial = 0;  // (which asking: an earlier one's answer is not this one's)
     bool prepared = false;   // action off, own sheet
     uint32_t sheet = 0;
     uint16_t motion = 0xFFFF;
@@ -1874,12 +1875,31 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
             s.spawnAskedMs = nowMs();
             const uint32_t gen = g_gen;
             const uint8_t id = r.playerId;
+            const uint32_t serial = ++s.askSerial;
             std::printf("[avatars] making player %u's avatar (entry %04X)\n", r.playerId + 1, want);
             std::fflush(stdout);
-            kh2puppets::spawnAt(want, r.pos, r.yaw, [id, gen, rdram](uint32_t obj) {
+            kh2puppets::spawnAt(want, r.pos, r.yaw, [id, gen, serial, rdram](uint32_t obj) {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 State &s = g_states[id];
-                s.pending = false;
+                // Only the latest asking's answer ends the wait. One asked
+                // for just before the room was loaded again (the host's
+                // Continue after a party wipe) answered while the next was
+                // under way, a third was asked for, and two avatars of the
+                // same player stood in the room: one nobody's, and a crash
+                // on the way out.
+                const bool latest = serial == s.askSerial;
+                if (latest)
+                    s.pending = false;
+                if (!latest || (obj && s.object && s.object != obj && live(rdram, s.object)))
+                {
+                    if (obj)
+                    {
+                        std::printf("[avatars] an avatar asked for earlier (%08X) came late: it goes\n", obj);
+                        std::fflush(stdout);
+                        removeAvatar(rdram, obj);
+                    }
+                    return;
+                }
                 if (gen != g_gen || !obj)
                 {
                     // (made for a room since left: it goes, the game's

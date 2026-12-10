@@ -29,6 +29,14 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
 
 ## Found and fixed
 
+- Two avatars of one player after the host's Continue (Dec 10: "our old
+  models were in the room", then a crash on leaving it). An avatar asked
+  for just before the Continue loaded the room again answered while the
+  next asking was under way, and its answer ended that wait: a third was
+  asked for, and both the second and third were made. Only the latest
+  asking's answer ends the wait now; an earlier one's avatar goes.
+  Reproduced with two games (Beast's Castle 05-00, wipe, Continue), then
+  run twice and the room left: one avatar each, no error.
 - A freeze when the host changed Keyblades in the menu with a partner
   who had the same Keyblade out (Dec 10). The game reads the new
   Keyblade's model and motion files into the place of the old ones; the

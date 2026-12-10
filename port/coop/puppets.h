@@ -63,7 +63,13 @@ void requestSpawn(uint32_t entryId, float distance = 150.0f);
 // request a room's spawn list makes, then CACHE_BUFF::Flush).
 void requestPreload(uint32_t entryId);
 // A drive form's look, read into a cache group of its own (as the drive does).
-void requestFormLoad(uint32_t entryId, uint32_t group = 0x1387);
+void requestFormLoad(uint32_t entryId, uint32_t group = 0x1387, uint16_t weapon = 0);
+// The Keyblade a Sora look holds is worked out from our own save
+// (YS::OBJENTRY::get_weapon_entry, 0x0016F6A0). `weapon` (an objentry id)
+// above and in spawnAt stands in for it while that look is read or made: an
+// avatar then holds its player's Keyblade, not ours.
+// Our own main Keyblade's entry, as the game last worked it out (0: not yet).
+uint16_t ownWeaponEntry();
 // The private entries remote players' summons are made from (i = 0, 1):
 // NPC-class records, dressed with requestDress in the summon's look.
 uint32_t summonEntry(int i);
@@ -88,7 +94,7 @@ void remove(uint32_t obj);
 // `serial` (>= 0) goes in its spawn entry (as a room's list numbers its
 // objects); `wanted` is asked before each step (false: dropped, done gets 0).
 void spawnAt(uint32_t entryId, const float pos[3], float yaw, std::function<void(uint32_t)> done = {},
-             int32_t serial = -1, std::function<bool(const uint8_t *)> wanted = {});
+             int32_t serial = -1, std::function<bool(const uint8_t *)> wanted = {}, uint16_t weapon = 0);
 
 // Other objects whose position and facing come from elsewhere (the host's
 // enemies, on clients): applied in the same matrix hook. Replaces the set.

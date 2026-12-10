@@ -917,7 +917,7 @@ void updatePartners(uint8_t *ram, uint64_t guestFrame)
         me.pos[0] += 120.0f;
         me.yaw = st.player.facing;
         me.model = uint16_t(st.player.entryId);
-        me.weapon = kh2partner::localWeaponEntry(ram);
+        me.weapon = kh2puppets::ownWeaponEntry() ? kh2puppets::ownWeaponEntry() : kh2partner::localWeaponEntry(ram);
         // Testing: another weapon than ours (KH2_TEST_PARTNER_WEAPON=077D, hex).
         static const uint16_t testWeapon = [] {
             const char *e = std::getenv("KH2_TEST_PARTNER_WEAPON");
@@ -1702,7 +1702,9 @@ void tick(const uint8_t *rdram, uint64_t guestFrame)
     ps.maxHp = st.party[0].maxHp;
     ps.mp = st.party[0].mp;
     ps.maxMp = st.party[0].maxMp;
-    ps.weapon = kh2partner::localWeaponEntry(rdram);
+    // (Our main Keyblade as the game works it out; in a form the weapon
+    // objects are two, and the first found may be the form's own.)
+    ps.weapon = kh2puppets::ownWeaponEntry() ? kh2puppets::ownWeaponEntry() : kh2partner::localWeaponEntry(rdram);
     if (st.player.valid)
         kh2summons::localSummon(rdram, ps);
     g_session->sendState(ps);

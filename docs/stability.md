@@ -29,6 +29,19 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
 
 ## Found and fixed
 
+- Every Sora on a screen held that screen's player's Keyblade (Dec 10).
+  A Sora look's Keyblade entry comes from our own save
+  (YS::OBJENTRY::get_weapon_entry, 0x0016F6A0: Kingdom Key is entry 0067,
+  One-Winged Angel 076A, each its own objentry). While an avatar's look is
+  read (kh2formcache, now also for the base look when their Keyblade is
+  not ours) and while it is made (kh2puppets::spawnAt), that function now
+  answers with the entry the other player's game holds (already sent as
+  their weapon; now their main one, as the same function gives it there).
+  A change of their Keyblade makes their avatar again. Tested with two
+  games: each screen shows its own Keyblade on its player and the other's
+  on the avatar (seen in attacks), also with the avatar in Valor Form (its
+  form Keyblade and their main one), through room changes and the pause
+  menu.
 - Two avatars of one player after the host's Continue (Dec 10: "our old
   models were in the room", then a crash on leaving it). An avatar asked
   for just before the Continue loaded the room again answered while the

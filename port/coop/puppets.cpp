@@ -161,8 +161,31 @@ const std::pair<uint32_t, uint32_t> kKeptOnSpawn[2] = {{kh2state::addr::Slot1 + 
 
 uint32_t entryRecord(const uint8_t *rdram, uint32_t id);
 
+// The Keyblade entry standing in for our own while a look is read or made
+// (0: none), and our own as get_weapon_entry last gave it.
+std::atomic<uint32_t> g_weaponFor{0};
+std::atomic<uint32_t> g_ownWeapon{0};
+constexpr uint32_t kGetWeaponEntry = 0x0016F6A0; // YS::OBJENTRY::get_weapon_entry(int) const
+PS2Runtime::RecompiledFunction g_getWeaponEntry = nullptr;
+void weaponEntryHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    const uint32_t rec = getRegU32(ctx, 4), slot = getRegU32(ctx, 5);
+    if (!kh2::callOriginalReturned(g_getWeaponEntry, rdram, ctx, runtime, kGetWeaponEntry))
+        return;
+    // (The main one, slot 0, of a Sora look: a form's second Keyblade is the
+    // form's own.)
+    const uint32_t got = getRegU32(ctx, 2);
+    if (slot != 0 || !got || rec < 0x00100000u || rec >= 0x02000000u ||
+        std::memcmp(rdram + rec + 8, "P_EX1", 5) != 0)
+        return;
+    if (const uint32_t stand = g_weaponFor.load(std::memory_order_relaxed))
+        setReturnU32(ctx, stand);
+    else
+        g_ownWeapon.store(got, std::memory_order_relaxed);
+}
+
 void postSpawn(uint32_t entry, const float pos[3], float yaw, std::function<void(uint32_t obj)> done,
-               std::function<bool(const uint8_t *)> wanted = {}, int32_t serial = -1)
+               std::function<bool(const uint8_t *)> wanted = {}, int32_t serial = -1, uint16_t weapon = 0)
 {
     constexpr uint32_t kAreaAlloc = 0x001050D8;
     constexpr uint32_t kVtableSetup = 0x38;
@@ -178,7 +201,7 @@ void postSpawn(uint32_t entry, const float pos[3], float yaw, std::function<void
     auto st = std::make_shared<State>();
     std::memcpy(st->pos, pos, sizeof(st->pos));
     st->yaw = yaw;
-    kh2guest::post([st, entry, done, wanted, serial](const kh2guest::Env &env, uint32_t result, bool) -> std::optional<kh2guest::Call> {
+    kh2guest::post([st, entry, done, wanted, serial, weapon](const kh2guest::Env &env, uint32_t result, bool) -> std::optional<kh2guest::Call> {
         if (st->step == 0)
             ensurePrivateTable(env.rdram); // the game looks the entry up by id
         if (st->step <= 2 && wanted && !wanted(env.rdram))
@@ -261,6 +284,7 @@ void postSpawn(uint32_t entry, const float pos[3], float yaw, std::function<void
             for (int i = 0; i < 3; ++i)
                 st->globals[i].assign(env.host(kPlayerGlobals[i].first),
                                       env.host(kPlayerGlobals[i].first) + kPlayerGlobals[i].second);
+            g_weaponFor.store(weapon, std::memory_order_relaxed); // (until this making is over)
             return kh2guest::Call{kObjFactory, {entry, env.scratch}, {st->yaw}};
         }
         case 3:
@@ -292,6 +316,8 @@ void postSpawn(uint32_t entry, const float pos[3], float yaw, std::function<void
         default:
             break;
         }
+        if (weapon)
+            g_weaponFor.store(0, std::memory_order_relaxed);
         // What making it changed of our own player's (a drive form's
         // player-class object writes its form into "Sora's" sheet and his
         // motion set's name): back as it was. Not when our own drive or
@@ -1182,6 +1208,12 @@ bool install(PS2Runtime &runtime)
             runtime.replaceFunction(0x001B9420u, &objUpdateHook);
     }
     g_listRemove = runtime.lookupFunction(kListRemove);
+    g_getWeaponEntry = runtime.lookupFunction(kGetWeaponEntry);
+    if (!g_getWeaponEntry || !runtime.replaceFunction(kGetWeaponEntry, &weaponEntryHook))
+    {
+        std::fprintf(stderr, "[puppets] could not hook 0x%08X: avatars hold our Keyblade\n", kGetWeaponEntry);
+        g_getWeaponEntry = nullptr;
+    }
     if (!g_listRemove || !runtime.replaceFunction(kListRemove, &listRemoveHook))
     {
         std::fprintf(stderr, "[puppets] could not hook 0x%08X\n", kListRemove);
@@ -1503,7 +1535,7 @@ void update(const uint8_t *rdram, const std::vector<Target> &targets)
 
 void requestPreload(uint32_t entryId) { preload(entryId, {}); }
 
-void requestFormLoad(uint32_t entryId, uint32_t kGroup)
+void requestFormLoad(uint32_t entryId, uint32_t kGroup, uint16_t weapon)
 {
     // As the drive itself does for Sora (FUN_001B65E0): the form's entry is
     // read into a cache group of its own (0x1388 for Sora; 0x1387 here),
@@ -1518,14 +1550,17 @@ void requestFormLoad(uint32_t entryId, uint32_t kGroup)
     // room of those files: the avatar was made without its model and was
     // drawn from garbage.)
     auto step = std::make_shared<int>(0);
-    kh2guest::post([entryId, kGroup, step](const kh2guest::Env &env, uint32_t, bool) -> std::optional<kh2guest::Call> {
+    kh2guest::post([entryId, kGroup, step, weapon](const kh2guest::Env &env, uint32_t, bool) -> std::optional<kh2guest::Call> {
         if (*step == 0)
             ensurePrivateTable(env.rdram);
         switch ((*step)++)
         {
         case 0:
+            g_weaponFor.store(weapon, std::memory_order_relaxed); // (the request reads the look's Keyblade too)
             return kh2guest::Call{kReadRequest, {entryId, kGroup, 4u, 7u}, {}};
         case 1:
+            if (weapon)
+                g_weaponFor.store(0, std::memory_order_relaxed);
             return kh2guest::Call{kCacheFlush, {0u}, {}};
         default:
             std::printf("[puppets] requested loading form look %04X (cache group %04X)\n", entryId, kGroup);
@@ -1605,10 +1640,12 @@ void postMotion(uint32_t obj, uint32_t id, float blend)
 }
 
 void spawnAt(uint32_t entryId, const float pos[3], float yaw, std::function<void(uint32_t)> done, int32_t serial,
-             std::function<bool(const uint8_t *)> wanted)
+             std::function<bool(const uint8_t *)> wanted, uint16_t weapon)
 {
-    postSpawn(entryId, pos, yaw, std::move(done), std::move(wanted), serial);
+    postSpawn(entryId, pos, yaw, std::move(done), std::move(wanted), serial, weapon);
 }
+
+uint16_t ownWeaponEntry() { return uint16_t(g_ownWeapon.load(std::memory_order_relaxed)); }
 
 void setOverrides(std::vector<Override> overrides, int channel)
 {

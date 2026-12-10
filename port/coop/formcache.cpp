@@ -89,6 +89,7 @@ template <typename F> void eachHeader(const uint8_t *ram, F f)
 struct Batch
 {
     uint16_t entry = 0;
+    uint16_t weapon = 0; // the Keyblade read with it in place of ours (0: ours)
     int64_t askedMs = 0, wantedMs = 0, usedMs = 0, flushedMs = 0;
     bool failed = false; // never came in: the base look instead
     bool ready = false;  // all its files were in once
@@ -443,7 +444,7 @@ bool install(PS2Runtime &runtime)
     return true;
 }
 
-Look want(uint8_t *rdram, uint16_t entry)
+Look want(uint8_t *rdram, uint16_t entry, uint16_t weapon)
 {
     if (!g_layout || !g_settle || !g_request)
         return Look::NoRoom;
@@ -455,7 +456,7 @@ Look want(uint8_t *rdram, uint16_t entry)
     {
         const int32_t base = it->first;
         Batch &b = it->second;
-        if (b.entry != entry)
+        if (b.entry != entry || b.weapon != weapon)
             continue;
         b.wantedMs = now;
         if (b.failed)
@@ -554,10 +555,11 @@ Look want(uint8_t *rdram, uint16_t entry)
     }
     Batch &b = g_batches[base];
     b.entry = entry;
+    b.weapon = weapon;
     b.askedMs = b.wantedMs = b.usedMs = now;
-    std::printf("[formcache] look %04X read into batch %d\n", entry, base);
+    std::printf("[formcache] look %04X read into batch %d%s\n", entry, base, weapon ? " (with its player's Keyblade)" : "");
     std::fflush(stdout);
-    kh2puppets::requestFormLoad(entry, uint32_t(base));
+    kh2puppets::requestFormLoad(entry, uint32_t(base), weapon);
     return Look::Loading;
 }
 

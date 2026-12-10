@@ -51,6 +51,8 @@ struct State
     uint16_t entry = 0;      // the look it was made in
     bool pending = false;    // spawn job queued
     uint32_t askSerial = 0;  // (which asking: an earlier one's answer is not this one's)
+    uint16_t weapon = 0;     // the Keyblade entry it was made with in place of ours (0: ours)
+    bool weaponOff = false;  // (this room: no room for their Keyblade's files; ours)
     bool prepared = false;   // action off, own sheet
     uint32_t sheet = 0;
     uint16_t motion = 0xFFFF;
@@ -1236,6 +1238,7 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
             s.noPlaceSince = -1;
             s.placeAsked = false;
             s.placeSentOff = 0;
+            s.weaponOff = false;
             s.object = 0;
             s.pending = false;
             s.prepared = false;
@@ -1652,6 +1655,17 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
         if (const uint16_t base = kh2partner::formBaseLook(rdram, want))
             if (s.plainLook || !forms)
                 want = base;
+        // Their Keyblade: the entry their own game holds (r.weapon), when it
+        // is not the one we hold ourselves (then the game's own is theirs
+        // too). A Sora look's Keyblade comes from our save otherwise: every
+        // player on a screen held that screen's player's Keyblade.
+        uint16_t wantWeapon = 0;
+        if (const uint16_t ours = kh2puppets::ownWeaponEntry(); ours && r.weapon && r.weapon != ours && !s.weaponOff)
+        {
+            const uint32_t wrec = entryRecord(rdram, r.weapon);
+            if (wrec && std::memcmp(rdram + wrec + 8, "W_EX010", 7) == 0)
+                wantWeapon = r.weapon;
+        }
         // A cutscene (its actors are the story's): hidden the game's way
         // until it is over, not torn down (an avatar in our own look shares
         // its motion data with our player: tearing it down at a cutscene's
@@ -1800,7 +1814,7 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
                 s.proxy = proxy;
             }
         }
-        if (!here || cutscene || (s.object && s.entry != want))
+        if (!here || cutscene || (s.object && (s.entry != want || s.weapon != wantWeapon)))
         {
             if (!s.object && settled && t - g_roomSince > 3.0 && s.waitLoggedRoom != g_room)
             {
@@ -1852,9 +1866,20 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
             // Their look's files: a form's (or one not here) read for them
             // into the cache where nothing moves them (kh2formcache); never
             // our own form's, which go when we revert.
-            if (kh2partner::formBaseLook(rdram, want) != 0 || (!lookHere(rdram, want) && !lookFilesIn(rdram, want)))
+            // (With their own Keyblade the look is read for them too: its
+            // files where nothing moves them, as a form's.)
+            if (kh2partner::formBaseLook(rdram, want) != 0 || wantWeapon ||
+                (!lookHere(rdram, want) && !lookFilesIn(rdram, want)))
             {
-                const kh2formcache::Look look = kh2formcache::want(rdram, want);
+                const kh2formcache::Look look = kh2formcache::want(rdram, want, wantWeapon);
+                if (look == kh2formcache::Look::NoRoom && wantWeapon && kh2partner::formBaseLook(rdram, want) == 0)
+                {
+                    std::printf("[avatars] no room for player %u's Keyblade (%04X) here: they hold ours\n", r.playerId + 1,
+                                wantWeapon);
+                    std::fflush(stdout);
+                    s.weaponOff = true;
+                    continue;
+                }
                 if (look == kh2formcache::Look::NoRoom && kh2partner::formBaseLook(rdram, want) != 0)
                 {
                     std::printf("[avatars] no room for player %u's form look %04X here: their own look\n",
@@ -1872,11 +1897,16 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
             }
             s.pending = true;
             s.entry = want;
+            s.weapon = wantWeapon;
             s.spawnAskedMs = nowMs();
             const uint32_t gen = g_gen;
             const uint8_t id = r.playerId;
             const uint32_t serial = ++s.askSerial;
-            std::printf("[avatars] making player %u's avatar (entry %04X)\n", r.playerId + 1, want);
+            if (wantWeapon)
+                std::printf("[avatars] making player %u's avatar (entry %04X, their Keyblade %04X)\n", r.playerId + 1, want,
+                            wantWeapon);
+            else
+                std::printf("[avatars] making player %u's avatar (entry %04X)\n", r.playerId + 1, want);
             std::fflush(stdout);
             kh2puppets::spawnAt(want, r.pos, r.yaw, [id, gen, serial, rdram](uint32_t obj) {
                 std::lock_guard<std::mutex> lock(g_mutex);
@@ -1922,12 +1952,12 @@ std::vector<kh2partner::Heal> update(uint8_t *rdram, const std::vector<kh2partne
                 kh2roomsync::timing("avatar", uint8_t(g_room >> 8), uint8_t(g_room), id + 1);
                 std::fflush(stdout);
                 refreshGauge();
-            });
+            }, -1, {}, wantWeapon);
             continue;
         }
         const uint32_t obj = s.object;
-        if (kh2partner::formBaseLook(rdram, s.entry) != 0)
-            kh2formcache::want(rdram, s.entry); // (its files stay while it wears them)
+        if (kh2partner::formBaseLook(rdram, s.entry) != 0 || s.weapon)
+            kh2formcache::want(rdram, s.entry, s.weapon); // (its files stay while it wears them)
         if (!s.prepared)
         {
             s.prepared = true;

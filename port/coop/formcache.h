@@ -33,7 +33,8 @@ enum class Look
 };
 // Each frame an avatar wants form look `entry` (or wears it): read it if it
 // is not here; how it is. (Game thread.)
-Look want(uint8_t *rdram, uint16_t entry);
+// `weapon`: the Keyblade entry read with a Sora look in place of our own (0: ours).
+Look want(uint8_t *rdram, uint16_t entry, uint16_t weapon = 0);
 
 // Our own drive or revert starts (game thread): our files out of sight of the
 // game's lookups by name until it is over.

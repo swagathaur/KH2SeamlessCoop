@@ -39,9 +39,17 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
   with every EXP gain). Seen with two games: Status and Items and
   Abilities of "Client" on the host show the client's level 12, AP 49,
   resistances, Champion Belt, Silver Ring, Potions and Sora's abilities.
-  Not theirs yet: the weapon row (the place holder's staff: a Keyblade id
-  there is one its class does not know), Strength and Defense a point or
-  three off and "Next LV" (worked out on the place holder's own curve).
+  The weapon row and Strength and Defense were still the place holder's
+  (Mage's Staff, 7 and 11 against the client's 10 and 10): the battle stats
+  are worked out by each game from the character's own level curve, so
+  every player now sends its own sheet's stats after its loadout and they
+  are written into the place's sheet; the Keyblade's item id is in the
+  record while the menu is open only, like the level. Seen with two games:
+  "Client" on the host reads One-Winged Angel, Strength 10, Magic 13,
+  Defense 10, as the client's own Status page; after the menu and a room
+  change the place holder still has its staff and the avatar its Keyblade.
+  "Next LV" is still worked out on the place holder's curve (left as is).
+  Both players need this build: an older game sends no stats.
   The undo of changes made here is the older mode's code, not run again.
 - Every Sora on a screen held that screen's player's Keyblade (Dec 10).
   A Sora look's Keyblade entry comes from our own save

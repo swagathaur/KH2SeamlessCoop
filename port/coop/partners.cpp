@@ -598,7 +598,7 @@ void release(uint8_t *rdram, State &s)
 void syncRecord(uint8_t *rdram, State &s, const Remote &r, uint8_t world, bool showLevel = false)
 {
     const uint8_t character = rd<uint8_t>(rdram, kSaveParty + uint32_t(world) * 4u + uint32_t(s.slot));
-    if (r.loadout.size() != kLoadoutSize || character >= 13 || character == 0)
+    if (r.loadout.size() < kLoadoutSize || character >= 13 || character == 0)
     {
         restoreRecord(rdram, s);
         return;
@@ -627,8 +627,11 @@ void syncRecord(uint8_t *rdram, State &s, const Remote &r, uint8_t world, bool s
     // Theirs, except the weapon (the companion's class picks its weapon model
     // from it, and a keyblade id there is not one it knows) and the current
     // HP and MP bytes, which this game keeps for its own use.
-    std::vector<uint8_t> want(r.loadout);
-    std::memcpy(want.data(), s.ownRecord.data(), 2);
+    std::vector<uint8_t> want(r.loadout.begin(), r.loadout.begin() + kLoadoutSize);
+    // (Their Keyblade is in the weapon row while the menu is open: the menu
+    // only shows it. The place holder's own is back before a room is made.)
+    if (!showLevel)
+        std::memcpy(want.data(), s.ownRecord.data(), 2);
     want[4] = rec[4];
     want[6] = rec[6];
     // The level is this game's: a party member's level follows the player's
@@ -1197,6 +1200,18 @@ void syncPlaces(uint8_t *rdram, const std::vector<Remote> &remotes, bool menuOpe
             s.playerId = r.playerId;
             s.slot = k;
             syncRecord(rdram, s, r, st.now.world, menuOpen);
+            // Their battle stats in the place's sheet (the Status page reads
+            // them there; the game's own are the place holder's, worked out
+            // on its level curve).
+            if (r.loadout.size() == kLoadoutSize + kStatsSize)
+            {
+                const uint32_t sheet = kh2state::addr::Slot1 - uint32_t(k) * kh2state::addr::SlotStride;
+                const uint8_t *stats = r.loadout.data() + kLoadoutSize;
+                if (std::memcmp(rdram + sheet + 0x188, stats, 16) != 0)
+                    std::memcpy(rdram + sheet + 0x188, stats, 16);
+                if (std::memcmp(rdram + sheet + 0x1A8, stats + 16, 8) != 0)
+                    std::memcpy(rdram + sheet + 0x1A8, stats + 16, 8);
+            }
             here.push_back(r.playerId);
         }
     for (auto it = g_placeStates.begin(); it != g_placeStates.end();)
@@ -1629,6 +1644,14 @@ uint16_t localWeaponEntry(const uint8_t *rdram)
         if (a.type == 5 && rd<uint32_t>(rdram, a.address + kWeaponOwner) == player)
             return uint16_t(a.entryId);
     return 0;
+}
+
+std::vector<uint8_t> localStats(const uint8_t *rdram)
+{
+    std::vector<uint8_t> out(kStatsSize);
+    std::memcpy(out.data(), rdram + kh2state::addr::Slot1 + 0x188, 16);
+    std::memcpy(out.data() + 16, rdram + kh2state::addr::Slot1 + 0x1A8, 8);
+    return out;
 }
 
 std::vector<uint8_t> localLoadout(const uint8_t *rdram)

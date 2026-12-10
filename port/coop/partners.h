@@ -107,6 +107,11 @@ void keepParty(uint8_t *rdram, uint8_t world, int keep);
 // Avatars: the other players' save records in the party places they hold
 // (each frame; an empty list gives the records back).
 void syncPlaces(uint8_t *rdram, const std::vector<Remote> &remotes, bool menuOpen);
+// Our battle stats from our party sheet (kStatsSize bytes: +0x188..+0x197,
+// the two sets of strength, magic, defense and AP; +0x1A8..+0x1AF, the
+// resistances), sent after the loadout.
+constexpr size_t kStatsSize = 24;
+std::vector<uint8_t> localStats(const uint8_t *rdram);
 // Avatars: this room made no party member for place `k` (1 or 2): its spawn
 // list has only the player (a mission for the player alone). The place
 // holder is made here, the way the room's list would have (FRIEND_k), so

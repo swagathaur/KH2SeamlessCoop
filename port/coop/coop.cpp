@@ -585,7 +585,8 @@ void makeSession()
             kh2enemies::onHostStates(s, now());
     };
     g_session->onEvent = [](uint8_t origin, uint16_t type, const std::vector<uint8_t> &data) {
-        if (type == static_cast<uint16_t>(kh2net::GameEventType::Loadout) && data.size() == kh2partner::kLoadoutSize)
+        if (type == static_cast<uint16_t>(kh2net::GameEventType::Loadout) &&
+            (data.size() == kh2partner::kLoadoutSize || data.size() == kh2partner::kLoadoutSize + kh2partner::kStatsSize))
         {
             g_remotes[origin].loadout = data;
             return;
@@ -1070,6 +1071,12 @@ void updatePartners(uint8_t *ram, uint64_t guestFrame)
     if (g_session && g_session->active() && !g_testPartner && guestFrame % 30 == 0)
     {
         std::vector<uint8_t> mine = kh2partner::localLoadout(ram);
+        // (and our battle stats as our own game works them out: strength,
+        // magic, defense with and without the weapon, and the resistances)
+        {
+            const std::vector<uint8_t> stats = kh2partner::localStats(ram);
+            mine.insert(mine.end(), stats.begin(), stats.end());
+        }
         if ((mine != g_sentLoadout || g_resendLoadout) && t - g_loadoutSentAt > 1.0)
         {
             g_session->sendEvent(static_cast<uint16_t>(kh2net::GameEventType::Loadout), mine);

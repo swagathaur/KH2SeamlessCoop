@@ -29,6 +29,20 @@ client playing in the host's story. Memory stayed flat (about 2.9 GB each).
 
 ## Found and fixed
 
+- The menu showed the place holder's own record under the other player's
+  name (Donald's level, stats, equipment and abilities) with avatars on
+  (Dec 10): the record sync was only run for the older stand-in mode. The
+  other players' save records now fill the party places they hold
+  (kh2partner::syncPlaces): armour, accessories, items, abilities and
+  stats; their level while the menu is open (the record's own is back when
+  it closes: a level written there for good levelled the place holder up
+  with every EXP gain). Seen with two games: Status and Items and
+  Abilities of "Client" on the host show the client's level 12, AP 49,
+  resistances, Champion Belt, Silver Ring, Potions and Sora's abilities.
+  Not theirs yet: the weapon row (the place holder's staff: a Keyblade id
+  there is one its class does not know), Strength and Defense a point or
+  three off and "Next LV" (worked out on the place holder's own curve).
+  The undo of changes made here is the older mode's code, not run again.
 - Every Sora on a screen held that screen's player's Keyblade (Dec 10).
   A Sora look's Keyblade entry comes from our own save
   (YS::OBJENTRY::get_weapon_entry, 0x0016F6A0: Kingdom Key is entry 0067,

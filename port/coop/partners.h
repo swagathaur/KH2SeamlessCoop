@@ -104,6 +104,9 @@ void setReduceParty(bool on, int players);
 // A world's party places past `keep` are emptied (avatars; keep < 0: all
 // given back).
 void keepParty(uint8_t *rdram, uint8_t world, int keep);
+// Avatars: the other players' save records in the party places they hold
+// (each frame; an empty list gives the records back).
+void syncPlaces(uint8_t *rdram, const std::vector<Remote> &remotes, bool menuOpen);
 // Avatars: this room made no party member for place `k` (1 or 2): its spawn
 // list has only the player (a mission for the player alone). The place
 // holder is made here, the way the room's list would have (FRIEND_k), so

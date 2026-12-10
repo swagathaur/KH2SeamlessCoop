@@ -1035,6 +1035,7 @@ void updatePartners(uint8_t *ram, uint64_t guestFrame)
         // being: an avatar begun then was finished across the reload.)
         kh2avatars::setHold(g_refresh.wanted || g_refresh.jumping);
         heals = kh2avatars::update(ram, list);
+        kh2partner::syncPlaces(ram, list, rd32(ram, kMenuRunning) != 0);
         list.clear();
     }
     for (const kh2partner::Heal &h : kh2partner::update(ram, list))

@@ -517,6 +517,8 @@ struct State
     int level = -1; // that character's level byte as last seen (stats)
     std::vector<uint8_t> ownRecord, wroteRecord;
     std::vector<uint8_t> inventory; // as it was while the record was ours
+    bool levelShown = false;        // (their level is in the record now: the menu is open)
+    uint8_t ownLevel = 0;           // the record's own level, put back when the menu closes
 };
 std::map<uint8_t, State> g_states; // under g_mutex
 std::vector<Link> g_links;          // under g_mutex
@@ -593,7 +595,7 @@ void release(uint8_t *rdram, State &s)
 }
 
 // The partner's equipment in the companion's save record; undo edits made here.
-void syncRecord(uint8_t *rdram, State &s, const Remote &r, uint8_t world)
+void syncRecord(uint8_t *rdram, State &s, const Remote &r, uint8_t world, bool showLevel = false)
 {
     const uint8_t character = rd<uint8_t>(rdram, kSaveParty + uint32_t(world) * 4u + uint32_t(s.slot));
     if (r.loadout.size() != kLoadoutSize || character >= 13 || character == 0)
@@ -634,7 +636,26 @@ void syncRecord(uint8_t *rdram, State &s, const Remote &r, uint8_t world)
     // written here, every EXP we got levelled the stand-in up again (a LEVEL
     // UP after nearly every kill), and the full heal of each level-up went to
     // them as a heal.
-    want[kRecordLevel] = rec[kRecordLevel];
+    // Their level is shown while the menu is open (nothing is levelled up
+    // under the menu), and the record's own is back when it closes.
+    if (showLevel)
+    {
+        if (!s.levelShown)
+        {
+            s.ownLevel = rec[kRecordLevel];
+            s.levelShown = true;
+        }
+        want[kRecordLevel] = r.loadout[kRecordLevel];
+    }
+    else
+    {
+        if (s.levelShown)
+        {
+            rec[kRecordLevel] = s.ownLevel;
+            s.levelShown = false;
+        }
+        want[kRecordLevel] = rec[kRecordLevel];
+    }
     if (std::memcmp(rec, want.data(), kLoadoutSize) != 0)
         std::memcpy(rec, want.data(), kLoadoutSize);
     s.wroteRecord = want;
@@ -1153,6 +1174,48 @@ static bool ride(uint8_t *rdram, State &s, uint32_t obj, const Remote &r)
 }
 
 } // namespace
+
+// Avatars (avatars.h): the party places the other players hold carry their
+// save records too (equipment, abilities, stats; their level while the menu
+// is open), so the menu shows them; not ours to change (undone, as above).
+namespace
+{
+std::map<uint8_t, State> g_placeStates;
+}
+void syncPlaces(uint8_t *rdram, const std::vector<Remote> &remotes, bool menuOpen)
+{
+    const kh2state::State st = kh2state::read(rdram);
+    const bool world = st.player.valid && st.now.world != 0 && st.now.world < 0x20 && st.now.world != 0x0F;
+    std::vector<uint8_t> here;
+    int k = 0;
+    if (world)
+        for (const Remote &r : remotes)
+        {
+            if (++k > 2)
+                break;
+            State &s = g_placeStates[r.playerId];
+            s.playerId = r.playerId;
+            s.slot = k;
+            syncRecord(rdram, s, r, st.now.world, menuOpen);
+            here.push_back(r.playerId);
+        }
+    for (auto it = g_placeStates.begin(); it != g_placeStates.end();)
+    {
+        bool keep = !world; // (between rooms: as it is)
+        for (uint8_t id : here)
+            keep = keep || id == it->first;
+        if (keep)
+        {
+            ++it;
+            continue;
+        }
+        if (it->second.levelShown && it->second.character >= 0)
+            rdram[(kSaveChars + uint32_t(it->second.character) * kLoadoutSize + kRecordLevel) & 0x01FFFFFFu] =
+                it->second.ownLevel;
+        restoreRecord(rdram, it->second);
+        it = g_placeStates.erase(it);
+    }
+}
 
 std::vector<Heal> update(uint8_t *rdram, const std::vector<Remote> &remotes)
 {
